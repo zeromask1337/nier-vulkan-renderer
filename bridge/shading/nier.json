@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_LOCAL_nier_per_pixel",
+    "type": "GLOBAL",
+    "library_path": "./nier.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Per-pixel shading and bounded compute scan for NieR Automata on Proton"
+  }
+}

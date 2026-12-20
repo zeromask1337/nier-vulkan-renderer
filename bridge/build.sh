@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build the modified open-source DXVK pair from pinned upstream archives.
+set -euo pipefail
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+out=${1:-"$base/rebuilt"}
+mkdir -p "$out"
+out=$(realpath "$out")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+extract() {
+    local repo=$1 commit=$2 expected=$3 dir=$4
+    curl -fsSL --retry 3 "https://codeload.github.com/$repo/tar.gz/$commit" -o archive.tgz
+    printf '%s  archive.tgz\n' "$expected" | sha256sum --check
+    mkdir -p "$dir"
+    bsdtar -xf archive.tgz -C "$dir" --strip-components=1
+}
+extract doitsujin/dxvk 4ea31ab2500c3f4 5953794e401caa725ff295bc387aa0de7863dd88b9440efdaddb8e2b75bf1df5 dxvk
+extract KhronosGroup/Vulkan-Headers 5d94bb4dcc968cccce1f601324fcaf3eda92a52b 76d4353587a983b2c77bbcfa86e32f8053e1c0dbc796c4469094f61322c1b669 dxvk/include/vulkan
+extract KhronosGroup/SPIRV-Headers 04f10f650d514df88b76d25e83db360142c7b174 1b220e3eec1714f0451b0e3652979bd280edf10893f617837b88e6359a804ded dxvk/include/spirv
+extract doitsujin/dxbc-spirv 2221a8497235fd6a75e105272f5f408dbc1cc436 162f6d95dd65eeb9455950610d864e7b29ca8429512d46df948bdf10753e76c5 dxvk/subprojects/dxbc-spirv
+extract KhronosGroup/SPIRV-Headers c8ad050fcb29e42a2f57d9f59e97488f465c436d 5b6f38b430f1c68c7395c570053403da14eb4cecc7fcb4040e7a5248c2f63874 dxvk/subprojects/dxbc-spirv/submodules/spirv_headers
+extract doitsujin/libdisplay-info 275e6459c7ab1ddd4b125f28d0440716e4888078 c83c3e600f90a3ac98932e9259de62ad8ad3a65dd5efb1d2abcb1e4d1c8f494a dxvk/subprojects/libdisplay-info
+cd dxvk
+patch --batch -p1 < "$base/src/dxvk-nier.patch"
+patch --batch -p1 < "$base/src/lighting.patch"
+meson setup --cross-file build-win64.txt --buildtype release --strip \
+    -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=false \
+    -Doptimization=2 --wrap-mode=nodownload build
+ninja -C build -j "${JOBS:-6}" src/d3d11/d3d11.dll src/dxgi/dxgi.dll
+cp build/src/{d3d11/d3d11,dxgi/dxgi}.dll "$out/"
+x86_64-w64-mingw32-strip "$out"/{d3d11,dxgi}.dll
