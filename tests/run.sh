@@ -23,7 +23,7 @@ cmp "$temp/bridge/nier.json" bridge/shading/build/nier.json
 test "$(./run.sh)" = "\"$PWD/run.sh\" %command%"
 if NIER_VK_RENDERER=invalid ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
 if NIER_FSR=typo ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
-for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_FSR_BATCH NIER_FSR_FOG; do
+for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_KEEP_WINDOW NIER_FSR_BATCH NIER_FSR_FOG; do
     if env "$option=typo" ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
 done
 if NIER_FSR=quality NIER_VK_RENDERER=off ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi

@@ -40,6 +40,8 @@ if (( ${#localmods[@]} )); then
 fi
 # Do not install anything into the Steam library or shared Proton prefix.
 # Only this temporary directory contains the game binary next to our DXVK DLLs.
+# Restrict the input filter to a verified Steam launch.
+export NIER_KEEP_WINDOW="${NIER_KEEP_WINDOW:-1}"
 tmp=$(mktemp -d "$base/.run.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 cp --reflink=auto -p -- "$exe" "$tmp/NieRAutomata.exe"

@@ -7,11 +7,33 @@ mkdir -p "$out"
 out=$(realpath "$out")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+if [[ -n ${CACHE_DIR:-} ]]; then
+    mkdir -p -- "$CACHE_DIR"
+    CACHE_DIR=$(realpath -- "$CACHE_DIR")
+fi
+if [[ -n ${BUILD_DIR:-} ]]; then
+    mkdir -p -- "$BUILD_DIR"
+    BUILD_DIR=$(realpath -- "$BUILD_DIR")
+    [[ "$BUILD_DIR" != / && "$BUILD_DIR" != "$base" ]] || exit 2
+    exec 9>"$BUILD_DIR/.nvr-lock"
+    flock -n 9 || { echo "Build directory busy." >&2; exit 1; }
+fi
 cd "$work"
 extract() {
     local repo=$1 commit=$2 expected=$3 dir=$4
-    curl -fsSL --retry 3 "https://codeload.github.com/$repo/tar.gz/$commit" -o archive.tgz
-    printf '%s  archive.tgz\n' "$expected" | sha256sum --check
+    local file="archive.tgz"
+    if [[ -n ${CACHE_DIR:-} && -f "$CACHE_DIR/$expected.tgz" ]]; then
+        cp -- "$CACHE_DIR/$expected.tgz" "$file"
+    else
+        curl -fsSL --retry 3 "https://codeload.github.com/$repo/tar.gz/$commit" -o "$file"
+    fi
+    printf '%s  %s\n' "$expected" "$file" | sha256sum --check
+    if [[ -n ${CACHE_DIR:-} && ! -e "$CACHE_DIR/$expected.tgz" ]]; then
+        local tmp
+        tmp=$(mktemp "$CACHE_DIR/.nvr-XXXXXXXX")
+        cp -- "$file" "$tmp"
+        mv -f -- "$tmp" "$CACHE_DIR/$expected.tgz"
+    fi
     mkdir -p "$dir"
     bsdtar -xf archive.tgz -C "$dir" --strip-components=1
 }
@@ -27,6 +49,8 @@ patch --batch -p1 < "$base/src/lighting.patch"
 patch --batch -p1 < "$base/src/scene.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/temporal.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/streaming.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/window.patch"
+cp "$base/src/nier_window.h" src/dxgi/
 mkdir -p src/dxvk/temporal
 cp "$base"/../temporal/{graph,motion,api}.hpp "$base"/../temporal/generated/fsr_*.hpp src/dxvk/temporal/
 cp "$base"/../temporal/bridge.hpp src/dxvk/temporal.hpp
@@ -35,7 +59,16 @@ cp "$base"/src/nier_{device,vertex}.h src/dxvk/
 cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
 cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,views}.h src/d3d11/
-meson setup --cross-file build-win64.txt --buildtype release --strip \
+# EXTRA_SOURCES marks the injection point for diagnostic-only files.
+if [[ -n ${BUILD_DIR:-} ]]; then
+    # Stage from verified upstream inputs on every invocation. Reuse object
+    # files by retaining timestamps of equal sources. No recursive deletion.
+    python3 -B "$base/sync-source.py" "$work/dxvk" "$BUILD_DIR/nvr-dxvk"
+    cd "$BUILD_DIR/nvr-dxvk"
+fi
+declare -a opts=()
+if [[ -f build/meson-private/coredata.dat ]]; then opts+=(--reconfigure); fi
+meson setup "${opts[@]}" --cross-file build-win64.txt --buildtype release --strip \
     -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=false \
     -Doptimization=2 --wrap-mode=nodownload build
 ninja -C build -j "${JOBS:-6}" src/d3d11/d3d11.dll src/dxgi/dxgi.dll
