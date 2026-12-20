@@ -1,4 +1,5 @@
 #pragma once
+#include "nier_buffer_pool.h"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -238,11 +239,40 @@ namespace dxvk::nier {
     std::vector<Joint> skin;
     std::vector<Rig> rigs;
 
+    // Oversized immutable streams are already held in their exact input
+    // layout. Reuse that data and keep mutable culling caches per wrapper.
+    StaticBytes raw;
+    bool rawIndex=false;
+    size_t indexBytes() const { return rawIndex && raw ? raw->size() : indices.size(); }
+    const uint8_t* indexData() const { return rawIndex && raw ? raw->data() : indices.data(); }
+    size_t vertexCount() const { return !rawIndex && raw ? raw->size()/28 : positions.size(); }
+    bool hasBones() const { return (!rawIndex && raw) || skin.size()==vertexCount(); }
+    Point pointAt(size_t j) const {
+      if(!raw) return positions[j];
+      Point p;
+      std::memcpy(&p,raw->data()+28*j,12);
+      return p;
+    }
+    Joint jointAt(size_t j) const {
+      if(!raw) return skin[j];
+      Joint p;
+      std::memcpy(&p,raw->data()+28*j+20,8);
+      return p;
+    }
+    static std::unique_ptr<Mesh> attach(StaticBytes bytes,bool index) {
+      if(!bytes || bytes->empty() || bytes->size()>(32u<<20) || bytes->size()%(index?2u:28u))
+        return {};
+      auto m=std::make_unique<Mesh>();
+      m->raw=std::move(bytes);
+      m->rawIndex=index;
+      return m;
+    }
+
     const Rig* rig(const Mesh& verts, uint64_t cookie,
                    uint32_t first, uint32_t count, uint32_t n) {
-      if (!n || n>128 || !count || count%3 || first>indices.size()/4 ||
-          count>indices.size()/4-first || verts.positions.empty() ||
-          verts.skin.size()!=verts.positions.size()) return nullptr;
+      if (!n || n>128 || !count || count%3 || first>indexBytes()/4 ||
+          count>indexBytes()/4-first || !verts.vertexCount() ||
+          !verts.hasBones()) return nullptr;
       for (auto& r:rigs)
         if (r.vertices==cookie && r.first==first && r.count==count && r.bones.size()==n)
           return &r;
@@ -252,14 +282,14 @@ namespace dxvk::nier {
       r.bones.resize(n);
       for (uint32_t j=0;j<count;++j) {
         uint32_t index;
-        std::memcpy(&index, indices.data()+4ull*(first+j), sizeof(index));
-        if (index>=verts.positions.size()) return nullptr;
-        const auto& b=verts.skin[index];
+        std::memcpy(&index, indexData()+4ull*(first+j), sizeof(index));
+        if (index>=verts.vertexCount()) return nullptr;
+        const auto& b=verts.jointAt(index);
         unsigned sum=0;
         for (int z=0;z<4;++z) {
           sum+=b.weight[z];
           if (b.id[z]>=n) return nullptr;
-          if (b.weight[z] && !r.bones[b.id[z]].add(verts.positions[index]))return nullptr;
+          if (b.weight[z] && !r.bones[b.id[z]].add(verts.pointAt(index)))return nullptr;
         }
         // Exactly convex, up to float conversion of UNORM8.
         if (sum!=255) return nullptr;
@@ -272,8 +302,8 @@ namespace dxvk::nier {
     // Fail open on partial, non-finite, oversized or out-of-range data.
     const Bounds* get(const Mesh& verts, uint64_t cookie,
                       uint32_t first, uint32_t count) {
-      if (!count || count % 3 || first > indices.size()/4 ||
-          count > indices.size()/4 - first || verts.positions.empty())
+      if (!count || count % 3 || first > indexBytes()/4 ||
+          count > indexBytes()/4 - first || !verts.vertexCount())
         return nullptr;
       for (const auto& entry : cache)
         if (entry.first == first && entry.count == count && entry.vertices == cookie)
@@ -283,8 +313,8 @@ namespace dxvk::nier {
       Entry e = {cookie, first, count, {}};
       for (uint32_t j = 0; j < count; ++j) {
         uint32_t index;
-        std::memcpy(&index, indices.data()+4ull*(first+j), sizeof(index));
-        if (index >= verts.positions.size() || !e.bounds.add(verts.positions[index]))
+        std::memcpy(&index, indexData()+4ull*(first+j), sizeof(index));
+        if (index >= verts.vertexCount() || !e.bounds.add(verts.pointAt(index)))
           return nullptr;
       }
       cache.push_back(e);
@@ -304,8 +334,8 @@ namespace dxvk::nier {
     const ClusterSet* clusters(const Mesh& verts, uint64_t cookie,
             uint32_t first, uint32_t count, uint32_t block, uint32_t stride) {
       if ((stride != 2u && stride != 4u) || !block || block%3u ||
-          !count || count%3u || first > indices.size()/stride ||
-          count > indices.size()/stride-first || !cookie || verts.positions.empty())
+          !count || count%3u || first > indexBytes()/stride ||
+          count > indexBytes()/stride-first || !cookie || !verts.vertexCount())
         return nullptr;
       for (auto& entry : sets) {
         if (entry.vertices == cookie && entry.first == first && entry.count == count &&
@@ -321,8 +351,8 @@ namespace dxvk::nier {
         Cluster part = {first+k, std::min(block, count-k), {}};
         for (uint32_t j = 0; j < part.count; ++j) {
           uint32_t index = 0;
-          std::memcpy(&index, indices.data()+size_t(stride)*(part.first+j), stride);
-          if (index >= verts.positions.size() || !part.bounds.add(verts.positions[index]))
+          std::memcpy(&index, indexData()+size_t(stride)*(part.first+j), stride);
+          if (index >= verts.vertexCount() || !part.bounds.add(verts.pointAt(index)))
             return nullptr;
         }
         out.blocks.push_back(part);
@@ -335,8 +365,8 @@ namespace dxvk::nier {
     std::vector<Entry> leaves;
     const Bounds* leaf(const Mesh& verts, uint64_t cookie,
                       uint32_t first, uint32_t count) {
-      if (!count || count % 3 || first > indices.size()/2 ||
-          count > indices.size()/2 - first || verts.positions.empty())
+      if (!count || count % 3 || first > indexBytes()/2 ||
+          count > indexBytes()/2 - first || !verts.vertexCount())
         return nullptr;
       for (const auto& entry : leaves)
         if (entry.first == first && entry.count == count && entry.vertices == cookie)
@@ -346,8 +376,8 @@ namespace dxvk::nier {
       Entry e = {cookie, first, count, {}};
       for (uint32_t j = 0; j < count; ++j) {
         uint16_t index;
-        std::memcpy(&index, indices.data()+2ull*(first+j), sizeof(index));
-        if (index >= verts.positions.size() || !e.bounds.add(verts.positions[index]))
+        std::memcpy(&index, indexData()+2ull*(first+j), sizeof(index));
+        if (index >= verts.vertexCount() || !e.bounds.add(verts.pointAt(index)))
           return nullptr;
       }
       leaves.push_back(e);
@@ -362,14 +392,18 @@ namespace dxvk::nier {
       if (index) {
         output->indices.assign(p, p+bytes);
       } else {
-        if (bones) {
-          output->skin.resize(bytes/28);
-          for (size_t j=0;j<output->skin.size();j++)
-            std::memcpy(&output->skin[j],p+j*28+20,8);
+        // The source is interleaved. Read it once, populating both
+        // arrays in order. Never materialize two large zero-filled arrays
+        // or perform arithmetic on possibly non-finite vertex data.
+        static_assert(sizeof(Point)==12 && sizeof(Joint)==8);
+        const size_t count = bytes / 28;
+        output->positions.reserve(count);
+        if (bones) output->skin.reserve(count);
+        for (size_t j=0; j<count; ++j) {
+          std::memcpy(&output->positions.emplace_back(), p+j*28, sizeof(Point));
+          if (bones)
+            std::memcpy(&output->skin.emplace_back(), p+j*28+20, sizeof(Joint));
         }
-        output->positions.resize(bytes/28);
-        for (size_t j=0; j<output->positions.size(); j++)
-          std::memcpy(&output->positions[j], p+j*28, 12);
       }
       return output;
     }
@@ -383,7 +417,7 @@ namespace dxvk::nier {
     std::vector<Point> vertices;
     uint32_t touched=0;
     bool build(const Mesh& index, const Mesh& vertex) {
-      auto bytes=index.indices.size(),n=vertex.positions.size();
+      auto bytes=index.indexBytes(),n=vertex.vertexCount();
       if (bytes<360 || bytes%4 || !n || bytes>32u*1024u*1024u ||
           n>32u*1024u*1024u/28u) return false;
       static_assert(sizeof(Point)==12);
@@ -398,12 +432,12 @@ namespace dxvk::nier {
       elements.resize(bytes/4);
       for (size_t j=0;j<elements.size();++j) {
         uint32_t raw;
-        std::memcpy(&raw,index.indices.data()+4*j,4);
+        std::memcpy(&raw,index.indexData()+4*j,4);
         if (raw>=n) return false;
         uint32_t& mapped=mapping[raw];
         if (mapped==none) {
           ++touched;
-          const auto& position=vertex.positions[raw];
+          const auto& position=vertex.pointAt(raw);
           uint32_t bits[3];
           std::memcpy(bits,&position,12);
           uint32_t key=(bits[0]*0x9E3779B1u) ^ (bits[1]*0x85ebca77u) ^ (bits[2]*0xc2b2ae3du);

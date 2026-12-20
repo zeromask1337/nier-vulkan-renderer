@@ -26,6 +26,7 @@ patch --batch -p1 < "$base/src/dxvk-nier.patch"
 patch --batch -p1 < "$base/src/lighting.patch"
 patch --batch -p1 < "$base/src/scene.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/temporal.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/streaming.patch"
 mkdir -p src/dxvk/temporal
 cp "$base"/../temporal/{graph,motion,api}.hpp "$base"/../temporal/generated/fsr_*.hpp src/dxvk/temporal/
 cp "$base"/../temporal/bridge.hpp src/dxvk/temporal.hpp
@@ -33,7 +34,7 @@ cp "$base"/../temporal/modes.hpp src/util/nvr_fsr.h
 cp "$base"/src/nier_{device,vertex}.h src/dxvk/
 cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
-cp "$base"/src/nier_{geometry,probe,program,retire,spatial,stream,surface,views}.h src/d3d11/
+cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,views}.h src/d3d11/
 meson setup --cross-file build-win64.txt --buildtype release --strip \
     -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=false \
     -Doptimization=2 --wrap-mode=nodownload build

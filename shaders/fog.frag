@@ -92,7 +92,7 @@ void main() {
     bool odd=(int(ALONG(gl_FragCoord))&1)!=0;
     vec4 a=AT(-3), c=AT(-1), e=AT(1), g=AT(3);
     vec4 b=FLIP(odd?a:c),d=FLIP(odd?c:e),f=FLIP(odd?e:g);
-    bool ok=all(equal(dim,vec2(2560,1440))) && all(lessThan(abs(uv*dim-gl_FragCoord.xy),vec2(0.125)));
+    bool ok=all(equal(dim,vec2(textureSize(SOURCE,0)))) && all(lessThan(abs(uv*dim-gl_FragCoord.xy),vec2(0.125)));
     int lane=int(ALONG(gl_FragCoord));
     int partner=FLIP(ok?lane:-1);
     if(!ok || partner!=(lane^1)) {

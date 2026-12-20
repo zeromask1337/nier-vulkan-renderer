@@ -70,7 +70,7 @@ void main() {
     ivec2 raster=ivec2(gl_FragCoord.xy);
     vec2 site=vec2(2*raster)+vec2(0.5);
     vec2 coord=(site-vec2(0.25*bounds[0].w))/extent;
-    if(abs(dFdx(uv.x))*extent.x<1.5 || any(notEqual(extent,vec2(2560,1440))))
+    if(abs(dFdx(uv.x))*extent.x<1.5 || any(notEqual(extent,vec2(textureSize(sampler2D(cameraDepth,filters[uint(depthSlot)]),0)))))
         coord=fma(-vec2(0.25)/extent,vec2(bounds[0].w),uv);
 #else
     vec2 coord=fma(-vec2(0.25)/extent,vec2(bounds[0].w),uv);

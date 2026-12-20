@@ -215,6 +215,15 @@ void DxvkContext::temporalDraw(bool indexed) {
     const auto& vp=m_state.vp.viewports[0];
     const auto& sh=gp.shaders;
     unsigned viewport=0;
+    // The occluder prefix deliberately unbinds the fragment stage. It
+    // must use exactly the same subpixel offset as its later LEQUAL draw.
+    // Otherwise an unjittered depth can reject the actual scene surface.
+    if(!sh.fs && sh.vs && dst && !t.ran && indexed && rt.depth.view &&
+       m_state.vp.viewportCount==1 && vp.width==float(input.x) &&
+       vp.height==-float(input.y) && dst->info().format==VK_FORMAT_R32_SFLOAT &&
+       sh.vs->debugName()=="vs.eac4ef0e3d9c5ac08bd55608bdfaf880" &&
+       accepts(dst,VK_FORMAT_R32_SFLOAT))
+        viewport=1;
     if(dst && sh.fs && sh.vs && m_state.vp.viewportCount==1) {
         bool full=vp.width==float(input.x) && vp.height==-float(input.y);
         const auto format=dst->info().format;

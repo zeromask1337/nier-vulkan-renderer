@@ -13,7 +13,10 @@ vec3 value(ivec2 cell) {
 float distanceAt(ivec2 cell) {
     return texelFetch(sampler2D(depth,filters[uint(depthSlot)]),cell,0).r;
 }
-ivec2 bound(ivec2 p) { return clamp(p,ivec2(0),ivec2(1279,719)); }
+ivec2 bound(ivec2 p) {
+    ivec2 size=textureSize(sampler2D(source,filters[uint(colorSlot)]),0);
+    return clamp(p,ivec2(0),size/2-1);
+}
 #ifdef FOG_RECONSTRUCT
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);

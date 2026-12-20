@@ -6,6 +6,12 @@ if (( $# == 0 )); then
     printf '"%s/run.sh" %%command%%\n' "$base"
     exit 0
 fi
+for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_FSR_BATCH NIER_FSR_FOG; do
+    case "${!option-1}" in
+        0|1) ;;
+        *) echo "$option accepts 0 or 1" >&2; exit 2 ;;
+    esac
+done
 case "${NIER_FSR:-off}" in
     off) ;;
     quality|balanced|performance)

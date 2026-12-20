@@ -11,6 +11,12 @@ This directory contains a Vulkan backend for AMD's FSR 3.1.4 Super Resolution sh
 5. The backend runs seven upstream compute stages in order. The last stage writes directly to a pinned DXVK storage view. The bridge returns it to its sampled layout before draws resume. One 2560×1440 packed HDR copy and one extra image are avoided. Buffers for history use alternating parity. The constant updates and image barriers are recorded into the same command stream. The bridge tracks references through completion.
 6. Subsequent interface draws target a 2560×1440 HDR surface with scaled viewport and scissor. The final mapped output is selected only at the expected composition draw and matching swap-chain presentation. UI-only screens may use the game's ordinary output. FSR runs without frame interpolation or a separate sharpening dispatch.
 
+## FSR scene passes in 2.1
+
+The light-list and early-depth checks now accept one additional single-sample extent, selected by the current mode. An early depth draw deliberately has no fragment shader. The temporal code identifies its exact vertex program, depth attachment, R32 target, viewport and grid to apply the same viewport offset as its color-writing counterpart. Different offsets can leave holes when a later surface fails the depth comparison.
+
+The Linux scene layer validates both sampled views on the selected grid for the full-size bilateral filters. It tracks view retirement independently of unrelated asset churn. With compact fog selected the volume, horizontal filter and vertical filter cover half width and half height. The composite reconstructs the result before the usual temporal pass. The compact path trades some fog detail for throughput. Restore full fog for closer reference output.
+
 ## Quality limits
 
 The downsampled blur field is a poor source of signed object velocities. The shipped code uses camera motion and a zero reactive mask. It does not claim per-character tracking. Camera cuts, long gaps, invalid continuity and large projection changes reset accumulation. A matching view transform and depth are still insufficient for skinned characters, effects, reflections or moving vegetation. Look for halos behind these objects, especially during fast movement. The previous-frame image cannot be guaranteed to line up with screen-space effects already processed by the game. The separately tested raw-object experiment is excluded from the player bridge.

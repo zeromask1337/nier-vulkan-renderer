@@ -1,3 +1,4 @@
+#include "../temporal/modes.hpp"
 // Explicit Proton-side Vulkan bridge. The renderer never owns the application's
 // queues, swapchain, memory, descriptors, command buffers or synchronization.
 #include <vulkan/vk_layer.h>
@@ -253,12 +254,16 @@ void VKAPI_CALL CmdDraw(VkCommandBuffer cmd,uint32_t count,uint32_t instances,ui
     if(v->motion && count==4 && instances==1 && !first && !base)b=v->motion->select(cmd);
     if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.native);
     if(b.small){
-        VkViewport vp{0,720,1280,-720,0,1};
+        const auto& grid=v->motion->inputs;
+        const float h=0.5f*grid.renderHeight;
+        VkViewport vp{0,h,0.5f*grid.renderWidth,-h,0,1};
         v->CmdSetViewportWithCount(cmd,1,&vp);
     }
     v->CmdDraw(cmd,count,instances,first,base);
     if(b.small) {
-        VkViewport full{0,1440,2560,-1440,0,1};
+        const auto& grid=v->motion->inputs;
+        const float h=float(grid.renderHeight);
+        VkViewport full{0,h,float(grid.renderWidth),-h,0,1};
         v->CmdSetViewportWithCount(cmd,1,&full);
     }
     if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.original);
@@ -406,12 +411,18 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
                 if(v->motion && quad && v->CreateImage && v->CreateImageView && v->DestroyImage && v->DestroyImageView)
                     v->motion->inputs.supported=true;
                 if(v->motion && v->motion->inputs.supported){
+                    const auto grid=dxvk::nvr_fsr::mode;
+                    const bool allowFog=!grid || dxvk::nvr_fsr::enabled("NIER_FSR_FOG");
+                    if(grid && allowFog){
+                        v->motion->inputs.renderWidth=grid.w;
+                        v->motion->inputs.renderHeight=grid.h;
+                    }
                     const char* fog=std::getenv("NIER_FOG");
                     const char* scene=std::getenv("NIER_SCENE");
                     const char* filters=std::getenv("NIER_FILTERS");
-                    v->motion->halfFog=fog && !std::strcmp(fog,"half") &&
+                    v->motion->halfFog=!grid && fog && !std::strcmp(fog,"half") &&
                         scene && !std::strcmp(scene,"1") && filters && !std::strcmp(filters,"2");
-                    v->motion->compactFog=fog && !std::strcmp(fog,"compact") &&
+                    v->motion->compactFog=allowFog && fog && !std::strcmp(fog,"compact") &&
                         v->CmdSetViewportWithCount && scene && !std::strcmp(scene,"1") &&
                         filters && !std::strcmp(filters,"2");
                     const char* edge=std::getenv("NIER_CONTOUR");

@@ -115,7 +115,8 @@ public:
     }
     void viewport(VkCommandBuffer cmd,unsigned n,const VkViewport* v) noexcept {
         if(compactFog)update([&]{
-            if(n!=1 || !v || v->x!=0 || v->y!=1440 || v->width!=2560 || v->height!=-1440
+            if(n!=1 || !v || v->x!=0 || v->y!=float(inputs.renderHeight) ||
+               v->width!=float(inputs.renderWidth) || v->height!=-float(inputs.renderHeight)
                || v->minDepth!=0 || v->maxDepth!=1) viewports.erase(cmd);
             else viewports[cmd]=*v;
         });

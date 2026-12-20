@@ -1,4 +1,4 @@
-# NieR Vulkan Renderer 2 for Proton
+# NieR Vulkan Renderer 2.1 for Proton
 
 This experimental renderer targets the regular 64-bit Steam build of NieR:Automata. It uses a modified DXVK bridge and two Vulkan layers on Linux. It can render the 3D scene at native resolution or reconstruct it to 2560×1440 with AMD FidelityFX Super Resolution 3.1.4. The FSR path renders the gameplay HUD at display resolution. There is no frame generation.
 
@@ -6,7 +6,7 @@ This experimental renderer targets the regular 64-bit Steam build of NieR:Automa
 
 ## Install alongside your existing setup
 
-1. Extract the entire player ZIP into a new directory outside the game and Proton folders. The top-level directory inside the ZIP is `nier-vulkan-2`. The examples assume you extracted it under `$HOME/.local/share`.
+1. Extract the entire player ZIP into a new directory outside the game and Proton folders. The top-level directory inside the ZIP is `nier-vulkan-2.1`. The examples assume you extracted it under `$HOME/.local/share`.
 2. Run `sha256sum --check SHA256SUMS` from the extracted directory. Run `./bridge/setup-highfps.sh` for the separate [AutomataHighFPS timing dependency](https://github.com/Kajcsi/AutomataHighFPS/tree/00415427bbb2bb8e4267c4c597374ac6e5a3e3e9). It downloads two files from the pinned upstream revision, checks SHA-256 and caches them locally. Neither file ships in this ZIP.
 3. Save your existing Steam launch options. Run `./run.sh` with no arguments to print the correct quoted absolute path. Replace the old Steam line with one of the following options, using the path you just printed. **Use one launcher at a time.** Local `dxgi.dll`, `d3d11.dll` or `dinput8.dll` overrides cause the launcher to hand control back to your existing setup.
 4. Set Proton 11.0-3 and use fullscreen. Under Settings → Screen start with High, set V-Sync off, then apply the resolution and anti-aliasing for the chosen profile. Let the game save its own graphics preferences. Restart after changing profiles.
@@ -14,7 +14,7 @@ This experimental renderer targets the regular 64-bit Steam build of NieR:Automa
 ### FSR Balanced for the 120 FPS target
 
 ```sh
-NIER_FSR=balanced "/absolute/path/to/nier-vulkan-2/run.sh" %command%
+NIER_FSR=balanced NIER_FOG=compact NIER_GEOMETRY_CACHE=1 "/absolute/path/to/nier-vulkan-2.1/run.sh" %command%
 ```
 
 Set the in-game resolution to **1504×848** and Anti-Aliasing to **Off**. The bridge adds the selected internal size to the game's menu and keeps the fullscreen output at 2560×1440. Seeing the lower value in the menu is expected. With MSAA disabled the game displays **Custom**. Our runs kept 16× texture filtering, blur on, shadows High, effects High, ambient occlusion on, global illumination High and FidelityFX CAS off.
@@ -27,15 +27,31 @@ Set the in-game resolution to **1504×848** and Anti-Aliasing to **Off**. The br
 
 The game and selected mode must agree. **A scaled window alone does not confirm FSR.** Add `PROTON_LOG=1` before the Steam line for one diagnostic run. In `$HOME/steam-524220.log`, check for `NVR FSR 3.1.4`, the chosen input size, `to 2560x1440`, and increasing `dispatch` and `presents` counts. The log prints during frame recording, so presents normally trails the dispatch count by one. Remove the logging option after diagnosis. Check the actual fullscreen frequency in the same log.
 
+### Changes in 2.1
+
+The bridge reports completed geometry uploads at ordinary submission boundaries. It also keeps up to 128 MiB of eligible idle staging memory for 90 seconds and copies mesh positions in one pass. Three scene optimizations now recognize the smaller single-sample FSR targets. They skip provably irrelevant lights on supported materials, draw selected occluders early with the correct temporal jitter, and filter fog on the chosen grid.
+
+The recommended line above opts into two more changes. Remove `NIER_FOG=compact` for full-resolution fog at the internal scene size. Remove `NIER_GEOMETRY_CACHE=1` if VRAM is tight, or if you see streaming problems. The game still uses the normal asset files.
+
+| Option | Default | Effect |
+|---|---|---|
+| `NIER_GEOMETRY_CACHE=1` | Off | Reuse immutable vertex and index data only after every byte matches. The pool can retain up to 160 MiB of buffer payload and 160 MiB of CPU snapshots. It clears on a failed VRAM headroom check. |
+| `NIER_FOG=compact` | Full | Shade and filter the fog volume at half width and half height, then reconstruct it. Haze and thin edges can change. |
+| `NIER_STREAMING=0` | On | Restore the previous upload completion and staging lifetime rules and disable buffer reuse. The one-pass mesh copy remains. |
+| `NIER_FSR_LIGHTING=0` | On | Disable the added FSR light-list optimization. |
+| `NIER_FSR_DEPTH=0` | On | Disable the added FSR early depth draws. |
+| `NIER_FSR_FOG=0` | On | Disable both FSR fog extensions. |
+| `NIER_FSR_BATCH=1` | Off | Experimental. Defer weak submission hints below 40 command stream chunks when a gameplay camera was recently recognized. This can increase synchronization waits. |
+
 ### Native options
 
 | Profile | Prefix before the quoted launcher | Resolution and AA |
 |---|---|---|
-| Standard NVR 2 | none | 2560×1440, MSAA 8× |
+| Standard NVR 2.1 | none | 2560×1440, MSAA 8× |
 | Optimized coverage | `NIER_FOG=compact NIER_HDR=direct` | 2560×1440, MSAA 8× |
 | Native single sample | none | 2560×1440, AA Off |
 
-The optimized profile preserves the multisampled depth and coverage tests. It reconstructs distance from the stored depth, runs fog at half width and half height, and uses a single HDR color sample for eligible draws. It can change fine edges, specular highlights and fog. For independent tests use `NIER_DISTANCE=depth` for depth reconstruction or `NIER_FOG=compact` for fog. `NIER_HDR=direct` enables depth reconstruction automatically. The three FSR modes use their own single-sample rendering path. Leave these native overrides unset with FSR.
+The optimized profile preserves the multisampled depth and coverage tests. It reconstructs distance from the stored depth, runs fog at half width and half height, and uses a single HDR color sample for eligible draws. It can change fine edges, specular highlights and fog. For independent tests use `NIER_DISTANCE=depth` for depth reconstruction or `NIER_FOG=compact` for fog. `NIER_HDR=direct` enables depth reconstruction automatically. Leave the native HDR and distance overrides unset with FSR. Compact fog works on both paths in 2.1.
 
 ### Disabling and recovery
 

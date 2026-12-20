@@ -65,4 +65,38 @@ int main(){
     inputs.write(2,w,0);inputs.freeView(cv);assert(!inputs.take(set) && !pair());
     inputs.freeImage(c);inputs.view(cv,v);assert(!pair());
     inputs.image(c,ci);inputs.view(cv,v);assert(pair());
+    // Streaming another image between update and bind must leave this pair
+    // intact. Destroying a selected source must poison the pending write.
+    auto otherView=reinterpret_cast<VkImageView>(uintptr_t(23));
+    auto otherImage=reinterpret_cast<VkImage>(uintptr_t(24));
+    auto extra=v;extra.image=otherImage;
+    inputs.image(otherImage,ci);inputs.view(otherView,extra);
+    inputs.write(2,w,0);
+    inputs.freeView(otherView);inputs.freeImage(otherImage);
+    assert(inputs.take(set));
+    inputs.write(2,w,0);inputs.freeView(zv);inputs.view(zv,dv);
+    assert(!inputs.take(set) && pair());
+    inputs.write(2,w,0);inputs.freeImage(c);inputs.image(c,ci);
+    assert(!inputs.take(set) && !pair());
+    inputs.view(cv,v);assert(pair());
+    // HUD and scene grids coexist in temporal mode. A mixed pair can
+    // otherwise satisfy the format tests but address the wrong depth.
+    constexpr unsigned grids[][2]={{1712,960},{1504,848},{1280,720}};
+    for (auto& grid:grids) {
+        for(unsigned size=0;size<4;++size) {
+            inputs=BilateralInputs{};
+            inputs.renderWidth=grid[0];inputs.renderHeight=grid[1];
+            inputs.contour=true;
+            auto a=ci,b=depth;
+            if(size&1)a.extent={grid[0],grid[1],1};
+            if(size&2)b.extent={grid[0],grid[1],1};
+            inputs.image(c,a);inputs.view(cv,v);
+            inputs.image(z,b);inputs.view(zv,dv);
+            assert(pair()==(size==3));
+            inputs.write(1,w,0);
+            assert(inputs.take(set,true)==!(size&1));
+            inputs.freeView(cv);
+            assert(!pair());
+        }
+    }
 }
