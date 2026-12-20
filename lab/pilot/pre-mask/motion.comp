@@ -1,0 +1,45 @@
+#version 450
+// Reproject the game's normalized linear eye distance with unjittered
+// matrices. FSR uses previous minus current UV and non-reversed device Z.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,r32f) readonly uniform image2D distanceBuffer;
+layout(binding=1,r32f) writeonly uniform image2D hardwareDepth;
+layout(binding=2,rg16f) writeonly uniform image2D motion;
+layout(binding=3,r8) writeonly uniform image2D reactivity;
+layout(binding=4,rgba8) readonly uniform image2D objects;
+layout(push_constant) uniform Reprojection {
+    vec4 prevX, prevY, prevW;
+    vec4 ray;              // inverse focal lengths, camera sign, unused
+    vec4 pixel;            // reciprocal width, height, raster jitter
+    vec4 config;           // near, far, object velocity scale, reset
+};
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(distanceBuffer))))return;
+    float z=clamp(imageLoad(distanceBuffer,p).x,0.0,1.0);
+    float eye=fma(z,config.y-config.x,config.x);
+    float q=config.y/(config.y-config.x);
+    float depth=clamp(fma(-config.x*q,1.0/eye,q),0.0,1.0);
+    vec2 uv=(vec2(p)+.5-pixel.zw)*pixel.xy;
+    vec2 screen=uv*vec2(2,-2)+vec2(-1,1);
+    vec4 pos=vec4(screen*ray.xy*eye,ray.z*eye,1);
+    float w=dot(prevW,pos);
+    vec2 previous=.5+vec2(.5,-.5)*vec2(dot(prevX,pos),dot(prevY,pos))/max(.0001,w);
+    vec2 v=w>0.0?previous-uv:vec2(1);
+    float reactive=0;
+    if(config.z!=0) {
+        vec2 code=imageLoad(objects,p/2).rg-.5;
+        if(any(greaterThan(abs(code),vec2(1.0/255.0)))) {
+            // Reject invalid (cleared or saturated) vectors, use a reactive
+            // mask near unreliable silhouettes instead of stale history.
+            if(all(lessThan(abs(code),vec2(.49)))) {
+                v+=code*vec2(-1,1)*config.z;
+                reactive=.25;
+            }else reactive=.65;
+        }
+    }
+    if(config.w!=0 || any(isnan(v)) || any(isinf(v))) v=vec2(0);
+    imageStore(hardwareDepth,p,vec4(depth));
+    imageStore(motion,p,vec4(clamp(v,vec2(-1),vec2(1)),0,0));
+    imageStore(reactivity,p,vec4(reactive));
+}

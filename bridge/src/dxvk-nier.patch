@@ -1,0 +1,406 @@
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -263,6 +263,7 @@
+     const D3D11_BOX*                        pSrcBox,
+           UINT                              CopyFlags) {
+     D3D10DeviceLock lock = LockContext();
++    if (!m_nierPending.empty()) nierObserve(pSrcResource);
+ 
+     if (!pDstResource || !pSrcResource)
+       return;
+@@ -335,6 +336,7 @@
+           ID3D11Resource*                   pDstResource,
+           ID3D11Resource*                   pSrcResource) {
+     D3D10DeviceLock lock = LockContext();
++    if (!m_nierPending.empty()) nierObserve(pSrcResource);
+ 
+     if (!pDstResource || !pSrcResource || (pDstResource == pSrcResource))
+       return;
+@@ -797,6 +799,24 @@
+ 
+ 
+   template<typename ContextType>
++  bool D3D11CommonContext<ContextType>::nierBound(ID3D11Resource* resource) const {
++    // Includes slots bound *before* a resolve and still live afterwards.
++    for (uint32_t stage=0; stage<6; stage++) {
++      const auto& srvs=m_state.srv[D3D11ShaderType(stage)];
++      for (uint32_t i=0; i<srvs.maxCount; i++) {
++        const auto& view=srvs.views[i];
++        if (view && view->GetViewInfo().pResource == resource)
++          return true;
++      }
++    }
++    for (const auto& view : m_state.om.rtvs)
++      if (view && view->GetViewInfo().pResource == resource)
++        return true;
++    return false;
++  }
++
++
++  template<typename ContextType>
+   void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::ResolveSubresource(
+           ID3D11Resource*                   pDstResource,
+           UINT                              DstSubresource,
+@@ -804,6 +824,7 @@
+           UINT                              SrcSubresource,
+           DXGI_FORMAT                       Format) {
+     D3D10DeviceLock lock = LockContext();
++    if (!m_nierPending.empty()) nierObserve(pSrcResource);
+ 
+     bool isSameSubresource = pDstResource   == pSrcResource
+                           && DstSubresource == SrcSubresource;
+@@ -882,13 +903,42 @@
+       VkFormat format = m_parent->LookupFormat(
+         Format, DXGI_VK_FORMAT_MODE_ANY).Format;
+ 
++      std::shared_ptr<std::atomic_bool> cancel;
++      if constexpr (!IsDeferred) {
++        if (DxvkContext::nierTrackQueue.load(std::memory_order_relaxed)
++         && (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R8G8B8A8_UNORM)
++         && format == dstFormatInfo.Format && format == srcFormatInfo.Format
++         && dstDesc.Width == srcDesc.Width && dstDesc.Height == srcDesc.Height
++         && !DstSubresource && !SrcSubresource && dstDesc.ArraySize == 1 && dstDesc.MipLevels == 1
++         && dstDesc.Usage == D3D11_USAGE_DEFAULT && !dstDesc.CPUAccessFlags && !dstDesc.MiscFlags
++         && !(dstDesc.BindFlags & ~(D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE))
++         && !dstTextureInfo->GetImage()->info().shared && !nierBound(pDstResource)) {
++          for (auto it=m_nierPending.begin(); it!=m_nierPending.end(); ++it) {
++            if (it->texture.ptr() == dstTexture) {
++              it->cancelled->store(true, std::memory_order_relaxed);
++              m_nierPending.erase(it);
++              break;
++            }
++          }
++          if (m_nierPending.size() < 32u) {
++            cancel=std::make_shared<std::atomic_bool>(false);
++            m_nierPending.push_back({dstTexture, cancel});
++          }
++        }
++      }
++
+       EmitCs([
++        cCancel    = std::move(cancel),
+         cDstImage  = dstTextureInfo->GetImage(),
+         cSrcImage  = srcTextureInfo->GetImage(),
+         cDstSubres = dstSubresourceLayers,
+         cSrcSubres = srcSubresourceLayers,
+         cFormat    = format
+       ] (DxvkContext* ctx) {
++        // If the CS thread has reached a request already, run it normally.
++        if (cCancel && cCancel->load(std::memory_order_relaxed) && ctx->nierElideQueuedResolve())
++          return;
++
+         VkFormat format = cFormat ? cFormat : cSrcImage->info().format;
+ 
+         VkImageResolve region;
+@@ -3672,6 +3722,8 @@
+     // target bindings are updated. Set up the attachments.
+     for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
+       if (m_state.om.rtvs[i] != nullptr) {
++        if (!m_nierPending.empty())
++          nierObserve(m_state.om.rtvs[i]->GetViewInfo().pResource);
+         attachments.color[i].view = m_state.om.rtvs[i]->GetImageView();
+         sampleCount = m_state.om.rtvs[i]->GetSampleCount();
+       }
+@@ -5277,6 +5329,8 @@
+ 
+     for (uint32_t i = 0; i < NumResources; i++) {
+       auto resView = static_cast<D3D11ShaderResourceView*>(ppResources[i]);
++      if (resView && !m_nierPending.empty())
++        nierObserve(resView->GetViewInfo().pResource);
+ 
+       if (bindings.views[StartSlot + i] != resView) {
+         if (likely(resView != nullptr)) {
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -787,6 +787,24 @@
+ 
+     Rc<DxvkDevice>              m_device;
+ 
++    // A queued resolve can become redundant before the CS thread executes
++    // it. Forget candidates on any potential consumer or state boundary.
++    struct NierPendingResolve {
++      Com<D3D11Texture2D, false> texture;
++      std::shared_ptr<std::atomic_bool> cancelled;
++    };
++    std::vector<NierPendingResolve> m_nierPending;
++
++    void nierObserve(ID3D11Resource* resource) {
++      for (auto it=m_nierPending.begin(); it!=m_nierPending.end(); ++it) {
++        if (it->texture.ptr() == resource) {
++          m_nierPending.erase(it);
++          break;
++        }
++      }
++    }
++
++    bool nierBound(ID3D11Resource* resource) const;
+     D3D11ContextState           m_state;
+     UINT                        m_flags;
+ 
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -228,6 +228,7 @@
+           ID3D11CommandList*  pCommandList,
+           BOOL                RestoreContextState) {
+     D3D10DeviceLock lock = LockContext();
++    m_nierPending.clear();
+ 
+     auto commandList = static_cast<D3D11CommandList*>(pCommandList);
+ 
+@@ -771,6 +772,8 @@
+     if (!pState)
+       return;
+ 
++    m_nierPending.clear();
++
+     // Clear dirty tracking here since all context state will be
+     // re-applied anyway when the context state is swapped in again.
+     ResetDirtyTracking();
+@@ -869,6 +872,7 @@
+   void D3D11ImmediateContext::EndFrame(
+           Rc<DxvkLatencyTracker>      LatencyTracker) {
+     D3D10DeviceLock lock = LockContext();
++    m_nierPending.clear();
+ 
+     // Don't keep draw buffers alive indefinitely. This cannot be
+     // done in ExecuteFlush because command recording itself might
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -7,6 +7,10 @@
+ 
+ #include "dxvk_device.h"
+ #include "dxvk_context.h"
++#include "../util/util_env.h"
++#ifdef NIER_RESOLVE_LAB
++#include <fstream>
++#endif
+ 
+ namespace dxvk {
+   
+@@ -21,6 +25,18 @@
+     m_queryManager(m_common->queryPool()),
+     m_descriptorWorker(device),
+     m_implicitResolves(device) {
++    if (env::getEnvVar("SteamAppId") == "524220" && env::getExeName() == "NieRAutomata.exe") {
++      auto mode = env::getEnvVar("NIER_RESOLVE");
++      if (mode == "reuse" || mode == "copy" || mode == "control" || mode == "queue") {
++        m_nierMode = mode == "queue" ? 3 : mode == "copy" ? 2 : mode == "reuse" ? 1 : 0;
++        nierTrackQueue.store(m_nierMode == 3, std::memory_order_relaxed);
++        Logger::info(str::format("NieR resolve mode ", m_nierMode));
++#ifdef NIER_RESOLVE_LAB
++        m_nierSwitch = env::getEnvVar("NIER_RESOLVE_SWITCH");
++#endif
++      }
++    }
++
+     // Create descriptor heap or legacy pool object,
+     // depending on feature support.
+     if (device->canUseDescriptorHeap()) {
+@@ -108,6 +124,24 @@
+ 
+ 
+   void DxvkContext::endFrame() {
++    if (m_nierMode >= 0) {
++      if (m_nierAttempts && (m_nierFrame % 120u == 0u || !m_nierFrame))
++        Logger::info(str::format("NieR resolve stats frame=", m_nierFrame, " mode=", m_nierMode,
++          " requests=", m_nierAttempts, " reused=", m_nierHits, " copied=", m_nierCopies, " cancelled=",m_nierCancelled));
++      m_nierResolved.clear();
++      m_nierAttempts = m_nierHits = m_nierCopies = m_nierCancelled = 0u;
++      m_nierFrame++;
++#ifdef NIER_RESOLVE_LAB
++      if (!m_nierSwitch.empty() && !(m_nierFrame % 16u)) {
++        int value = -1;
++        if ((std::ifstream(m_nierSwitch) >> value) && value >= 0 && value <= 3 && value != m_nierMode) {
++          m_nierMode = value;
++          nierTrackQueue.store(m_nierMode == 3, std::memory_order_relaxed);
++          Logger::info(str::format("NieR resolve switch ", value, " frame=",m_nierFrame));
++        }
++      }
++#endif
++    }
+     m_renderPassIndex = 0u;
+   }
+ 
+@@ -383,6 +417,7 @@
+           VkExtent3D            extent,
+           VkImageAspectFlags    aspect,
+           VkClearValue          value) {
++    imageView->image()->nierInvalidate();
+     const VkImageUsageFlags viewUsage = imageView->info().usage;
+ 
+     if (aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
+@@ -774,6 +809,7 @@
+ 
+   void DxvkContext::discardImage(
+     const Rc<DxvkImage>&          image) {
++    image->nierInvalidate();
+     VkImageUsageFlags imageUsage = image->info().usage;
+ 
+     if (!(imageUsage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)))
+@@ -1859,9 +1895,61 @@
+       this->resolveImageFb(dstImage, srcImage,
+         region, format, mode, stencilMode);
+     } else {
+-      // Default path, use a resolve attachment
+-      this->resolveImageRp(dstImage, srcImage,
+-        region, format, mode, stencilMode, true);
++      // Only whole, unshared, same-format single-layer color images are eligible.
++      auto eligible = [&] (const DxvkImageCreateInfo& info) {
++        return info.type == VK_IMAGE_TYPE_2D && info.mipLevels == 1u && info.numLayers == 1u
++          && !info.shared && !info.transient && info.tiling == VK_IMAGE_TILING_OPTIMAL
++          && !(info.usage & VK_IMAGE_USAGE_STORAGE_BIT)
++          && !(info.flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_ALIAS_BIT))
++          && info.format == format && info.extent == region.extent;
++      };
++      bool cache = m_nierMode >= 0 && format != VK_FORMAT_UNDEFINED
++        && (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R32_SFLOAT)
++        && aspects == VK_IMAGE_ASPECT_COLOR_BIT && mode == VK_RESOLVE_MODE_AVERAGE_BIT
++        && !stencilMode && srcImage->info().sampleCount > VK_SAMPLE_COUNT_1_BIT
++        && dstImage->info().sampleCount == VK_SAMPLE_COUNT_1_BIT
++        && !region.srcOffset.x && !region.srcOffset.y && !region.srcOffset.z
++        && !region.dstOffset.x && !region.dstOffset.y && !region.dstOffset.z
++        && eligible(srcImage->info()) && eligible(dstImage->info());
++
++      if (m_nierMode >= 0)
++        m_nierAttempts++;
++
++#ifdef NIER_RESOLVE_LAB
++      if (m_nierMode >= 0 && !(m_nierFrame % 600u))
++        Logger::info(str::format("NieR item ", m_nierAttempts, " fmt=", uint32_t(format), " eligible=", cache,
++          " source=", srcImage->nierVersion(), " dest=", dstImage->nierVersion(),
++          " usage=", dstImage->info().usage, " before=",m_nierResolved.size()));
++#endif
++      Rc<DxvkImage> equivalent;
++      if (cache && m_nierMode) {
++        for (const auto& saved : m_nierResolved) {
++          if (saved.src != srcImage || saved.format != format
++           || saved.srcVersion != srcImage->nierVersion()
++           || saved.dstVersion != saved.dst->nierVersion())
++            continue;
++          if (saved.dst == dstImage) {
++            m_nierHits++;
++            return;
++          }
++          if (m_nierMode >= 2 && format == VK_FORMAT_R32_SFLOAT
++           && (saved.dst->info().usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
++           && (dstImage->info().usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
++            equivalent = saved.dst;
++        }
++      }
++
++      if (equivalent) {
++        this->copyImage(dstImage, region.dstSubresource, region.dstOffset,
++          equivalent, region.dstSubresource, region.dstOffset, region.extent);
++        m_nierCopies++;
++      } else {
++        this->resolveImageRp(dstImage, srcImage,
++          region, format, mode, stencilMode, true);
++      }
++
++      if (cache && m_nierResolved.size() < 64u)
++        m_nierResolved.push_back({ srcImage, dstImage, srcImage->nierVersion(), dstImage->nierVersion(), format });
+     }
+   }
+ 
+@@ -2093,6 +2181,7 @@
+     const Rc<DxvkImageView>&        imageView,
+           VkImageAspectFlags        clearAspects,
+           VkClearValue              clearValue) {
++    imageView->image()->nierInvalidate();
+     for (auto& entry : m_deferredClears) {
+       if (entry.imageView->matchesView(imageView)) {
+         entry.imageView = imageView;
+@@ -2120,6 +2209,7 @@
+   void DxvkContext::deferDiscard(
+     const Rc<DxvkImageView>&        imageView,
+           VkImageAspectFlags        discardAspects) {
++    imageView->image()->nierInvalidate();
+     for (auto& entry : m_deferredClears) {
+       if (entry.imageView->matchesView(imageView)) {
+         entry.imageView = imageView;
+@@ -8871,7 +8961,12 @@
+ 
+     // Need to track for writes here even if
+     // the actual access itself is read-only
+-    m_cmd->track(&image, DxvkAccess::Write);
++    // A layout transition still needs DXVK's normal write tracking. Only
++    // discards / undefined layouts lose pixel data. Real resource accesses
++    // are tracked separately in acquireResources and renderPassBindFramebuffer.
++    if (discard || srcLayout == VK_IMAGE_LAYOUT_UNDEFINED)
++      image.nierInvalidate();
++    m_cmd->track<DxvkPagedResource>(&image, DxvkAccess::Write);
+   }
+ 
+ 
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1,3 +1,4 @@
++#define NIER_RESOLVE_LAB 1
+ #pragma once
+ 
+ #include "dxvk_barrier.h"
+@@ -29,6 +30,17 @@
+ 
+     constexpr static uint32_t MaxUnsynchronizedDraws = 64u;
+   public:
++    // Enable queue tracking only for the opted-in game and test mode.
++    inline static std::atomic<bool> nierTrackQueue { false };
++
++    bool nierElideQueuedResolve() {
++      if (m_nierMode != 3)
++        return false;
++      m_nierAttempts++;
++      m_nierCancelled++;
++      return true;
++    }
++
+     
+     DxvkContext(const Rc<DxvkDevice>& device);
+     ~DxvkContext();
+@@ -1399,6 +1411,19 @@
+ 
+     DxvkImplicitResolveTracker  m_implicitResolves;
+ 
++    // Hold references within the current frame to exclude recycled identities.
++    struct NierResolved {
++      Rc<DxvkImage> src, dst;
++      uint64_t srcVersion, dstVersion;
++      VkFormat format;
++    };
++    std::vector<NierResolved> m_nierResolved;
++    int m_nierMode = -1;
++    unsigned m_nierFrame = 0, m_nierAttempts = 0, m_nierHits = 0, m_nierCopies = 0, m_nierCancelled = 0;
++#ifdef NIER_RESOLVE_LAB
++    std::string m_nierSwitch;
++#endif
++
+     void blitImageFb(
+             Rc<DxvkImageView>     dstView,
+       const VkOffset3D*           dstOffsets,
+--- a/src/dxvk/dxvk_image.h
++++ b/src/dxvk/dxvk_image.h
+@@ -419,6 +419,24 @@
+    * memory type and if created with the linear tiling option.
+    */
+   class DxvkImage : public DxvkPagedResource {
++    // Count each recorded write, including repeated use in the same list.
++    std::atomic<uint64_t> m_nierWrites { 0u };
++  public:
++    void nierInvalidate() {
++      m_nierWrites.fetch_add(1, std::memory_order_relaxed);
++    }
++
++    uint64_t nierVersion() const {
++      return m_nierWrites.load(std::memory_order_relaxed);
++    }
++
++    bool trackId(uint64_t trackingId, DxvkAccess access) {
++      if (access >= DxvkAccess::Write)
++        nierInvalidate();
++      return DxvkPagedResource::trackId(trackingId, access);
++    }
++
++  private:
+     friend DxvkImageView;
+     friend class DxvkContext;
+   public:

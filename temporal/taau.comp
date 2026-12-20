@@ -1,0 +1,134 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+// Default path pairs with velocity.comp (SPLIT=1). See shaders.sh for
+// the RG16F/R8-only and fully fused variants used in the measurements.
+#ifndef FUSED
+#define FUSED 0
+#endif
+#ifndef SHARED
+#define SHARED 0
+#endif
+#ifndef FILTER
+#define FILTER 2   // 0=bilinear, 1=Mitchell, 2=jitter-weighted point
+#endif
+#ifndef SHARP
+#define SHARP 0
+#endif
+#ifndef CRISP
+#define CRISP 1.30 // 1.0 gives unmodified five-tap Catmull-Rom
+#endif
+#if SPLIT && (FUSED || SHARED || SHARP || FILTER==1)
+#error Requires inline 3x3 bounds. Define SPLIT=0.
+#endif
+
+// Fold the two positive Catmull-Rom weights into one linear sample. Drop
+// the four corner products, then normalize DC gain (important for feedback).
+vec3 reproject(vec2 pos) {
+    vec2 f=fract(pos);
+    vec2 k=.5*f*(f-1.);
+    vec2 w0=k*(1.-f), w3=k*f, w12=1.-k;
+    vec2 w2=f+k*(1.-3.*f);
+    vec2 base=floor(pos)+.5;
+    vec2 middle=(base+w2/w12)*screen.xy;
+    vec2 lo=(base-1.)*screen.xy,hi=(base+2.)*screen.xy;
+    vec3 center=textureLod(history,middle,0.).rgb;
+    vec3 h=center*(w12.x*w12.y);
+    h+=textureLod(history,vec2(lo.x,middle.y),0.).rgb*(w0.x*w12.y);
+    h+=textureLod(history,vec2(hi.x,middle.y),0.).rgb*(w3.x*w12.y);
+    h+=textureLod(history,vec2(middle.x,lo.y),0.).rgb*(w12.x*w0.y);
+    h+=textureLod(history,vec2(middle.x,hi.y),0.).rgb*(w12.x*w3.y);
+    return max(vec3(0),mix(center,h/(1.-k.x*k.y),CRISP));
+}
+
+#include "envelope.glsl"
+
+// Truncated Mitchell-Netravali over three taps, B=C=1/3, DC-normalized.
+float mitchell(float x){
+    x=abs(x);
+    return x<1. ? ((21.*x-36.)*x*x+16.)/18. :
+                  (((-7.*x+36.)*x-60.)*x+32.)/18.;
+}
+vec3 weights(float t){
+    vec3 w=vec3(mitchell(t+1.),mitchell(t),mitchell(t-1.));
+    return w/dot(w,vec3(1));
+}
+
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    vec2 outCenter=vec2(q)+.5;
+    vec2 src=fma(outCenter,screen.zw,pixel.zw);
+    ivec2 p=clamp(ivec2(floor(src)),ivec2(0),textureSize(hdr,0)-1);
+#if SHARED
+    // Up to 8 distinct input texels per axis plus a 1-texel halo.
+    vec2 start=vec2(gl_WorkGroupID.xy*8u)+.5;
+    ivec2 origin=max(ivec2(0),ivec2(floor(fma(start,screen.zw,pixel.zw))))-1;
+    for(int i=int(gl_LocalInvocationIndex);i<100;i+=64)
+        tile[i]=loadColor(origin+ivec2(i%10,i/10));
+    barrier();
+    ivec2 rel=p-origin;
+    int idx=rel.x+rel.y*10;
+#endif
+    if(any(greaterThanEqual(q,imageSize(result))))return;
+#if SPLIT
+    vec4 xLo=texelFetch(clipA,p,0);
+    vec4 yHi=texelFetch(clipB,p,0);
+    vec3 mv=vec3(xLo.x,yHi.x,texelFetch(reactive,p,0).r);
+#elif FUSED
+    vec3 mv=motionAt(p);
+#else
+    vec3 mv=vec3(texelFetch(velocity,p,0).xy,texelFetch(reactive,p,0).r);
+#endif
+    vec2 shift=mv.xy*vec2(textureSize(history,0));
+    vec2 prev=vec2(q)+shift;
+    bool reject=config.w!=0. || any(greaterThan(abs((prev+.5)*screen.xy-.5),vec2(.5)));
+    vec3 old=encode(reproject(prev));
+#if !SHARED
+    int idx=0;
+#endif
+    vec3 lo,hi,low,high,crossSum,a,b,c,d,e,f,g,h,i;
+#if SPLIT
+    lo=vec3(unpackY(xLo.y),xLo.zw);
+    hi=vec3(unpackY(yHi.y),yHi.zw);
+#else
+    envelope(p,idx,lo,hi,low,high,crossSum,a,b,c,d,e,f,g,h,i);
+#endif
+    vec2 t=src-(vec2(p)+.5);
+#if FILTER==1
+    vec3 wx=weights(t.x),wy=weights(t.y);
+    vec3 cur=wy.x*(a*wx.x+b*wx.y+c*wx.z)+wy.y*(d*wx.x+e*wx.y+f*wx.z)
+            +wy.z*(g*wx.x+h*wx.y+i*wx.z);
+    vec3 raw=decode(clamp(cur,low,high));
+#elif FILTER==0
+    vec3 raw=textureLod(hdr,src*pixel.xy,0.).rgb;
+#else
+    vec3 raw=texelFetch(hdr,p,0).rgb;
+#endif
+#if SHARP
+    // Local contrast enhancement only on incoming samples, range limited.
+    vec3 mapped=encode(raw);
+    float gain=.20*(1.-.6*(high.x-low.x));
+    raw=decode(clamp(mapped+(mapped-.25*crossSum)*gain,low,high));
+#endif
+    vec3 bounded=clamp(old,lo,hi);
+    float delta=abs(old.x-bounded.x);
+    float reactiveAlpha=max(mv.z,smoothstep(.03,.20,delta));
+#if FILTER==2
+    // Samples close to this output center carry more information. Average
+    // static alpha is ~0.08 over uniformly distributed subpixel offsets.
+    float ramp=max(0.,1.-3.8*dot(t,t));
+    float peak=mix(.17,.28,min(1.,dot(shift,shift)));
+    float alpha=.008+peak*ramp;
+    // A single intense outlier beyond the variance box should not inject
+    // unrestricted energy into linear HDR history.
+    float excess=max(0.,dot(raw,lumaWeights)*(1.-hi.x)-hi.x);
+    alpha/=1.+excess;
+#else
+    float alpha=.08;
+#endif
+    vec3 resolved=mix(decode(bounded),raw,max(alpha,reactiveAlpha));
+    if(all(equal(lo,hi)))resolved=raw; // avoid rounding drift on constant fields
+    if(reject)resolved=textureLod(hdr,src*pixel.xy,0.).rgb;
+    imageStore(result,q,vec4(clamp(resolved,vec3(0),vec3(65024,65024,64512)),1));
+}

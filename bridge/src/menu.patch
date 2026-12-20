@@ -1,0 +1,176 @@
+--- a/src/dxgi/dxgi_output.cpp
++++ b/src/dxgi/dxgi_output.cpp
+@@ -317,7 +317,7 @@
+     std::vector<DXGI_MODE_DESC1> modeList;
+     DXGI_MODE_DESC1 outputMode{};
+     bool alreadyListed=false;
+-    const bool announce=nvr_fsr::mode && nier_compat::supported(m_adapter->GetDXVKAdapter()->deviceProperties());
++    const bool announce=!nvr_fsr::menu && nvr_fsr::mode && nier_compat::supported(m_adapter->GetDXVKAdapter()->deviceProperties());
+     
+     while (wsi::getDisplayMode(m_monitor, srcModeId++, &devMode)) {
+       // Only enumerate interlaced modes if requested.
+--- a/src/dxgi/dxgi_swapchain.cpp
++++ b/src/dxgi/dxgi_swapchain.cpp
+@@ -486,6 +486,11 @@
+     m_descFs.Scaling          = newDisplayMode.Scaling;
+     
+     if (m_descFs.Windowed) {
++      auto out=nvr_fsr::scanout(newDisplayMode.Width,newDisplayMode.Height);
++      if (out && nvr_fsr::menu) {
++        newDisplayMode.Width=out.w;
++        newDisplayMode.Height=out.h;
++      }
+       wsi::resizeWindow(
+         m_window, &m_windowState,
+         newDisplayMode.Width,
+@@ -829,7 +834,8 @@
+     pOutput->GetDesc(&outputDesc);
+     
+     DXGI_MODE_DESC1 preferredMode = *pDisplayMode;
+-    const bool internal=nvr_fsr::mode && (nvr_fsr::mode.matches(preferredMode.Width,preferredMode.Height) ||
++    auto output=nvr_fsr::scanout(preferredMode.Width,preferredMode.Height);
++    const bool internal=nvr_fsr::available && (output ||
+         (preferredMode.Width==1600 && preferredMode.Height==900 && m_desc.Width==1600 && m_desc.Height==900));
+     if (internal || (preferredMode.Width==2560 && preferredMode.Height==1440)) {
+       // The game enters 1600x900 first, then asks for the render resolution.
+@@ -837,15 +838,19 @@
+       Com<IDXGIDXVKAdapter> adapter;
+       if (SUCCEEDED(m_adapter->QueryInterface(__uuidof(IDXGIDXVKAdapter),reinterpret_cast<void**>(&adapter)))
+           && nier_compat::supported(adapter->GetDXVKAdapter()->deviceProperties())) {
++        if (output) {
++          preferredMode.Width=output.w;
++          preferredMode.Height=output.h;
++        }
+         wsi::WsiMode desktop{};
+         if (wsi::getDesktopDisplayMode(outputDesc.Monitor,&desktop)) {
+           auto native=ConvertDisplayMode(desktop);
+-          if (native.Width==2560 && native.Height==1440 && native.RefreshRate.Denominator &&
++          if (native.Width && native.Height && native.RefreshRate.Denominator &&
+               native.RefreshRate.Numerator && !desktop.interlaced) {
+-            preferredMode.Width=2560;
+-            preferredMode.Height=1440;
+-            // Keep the user's 1440p desktop scanout frequency. The game
+-            // otherwise asks for 60 Hz, even with an uncapped swap chain.
++            if (!output && internal) {
++              preferredMode.Width=native.Width;
++              preferredMode.Height=native.Height;
++            }
+             preferredMode.RefreshRate=native.RefreshRate;
+           }
+         }
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -252,7 +252,7 @@
+     deviceInfo.enabledExtensionCount = extensionNames.size();
+     deviceInfo.ppEnabledExtensionNames = extensionNames.data();
+     auto enabled = features->features;
+-    if (nvr_fsr::mode &&
++    if (nvr_fsr::available &&
+         env::getExeName()=="NieRAutomata.exe" && nier_compat::supported(deviceProperties())) {
+       VkPhysicalDeviceFeatures available{};
+       vk->vkGetPhysicalDeviceFeatures(m_handle, &available);
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -181,9 +181,13 @@
+       m_presenter->setSurfaceFormat(GetSurfaceFormat(pDesc->Format));
+ 
+-    if (m_desc.Width != pDesc->Width || m_desc.Height != pDesc->Height)
+-      m_presenter->setSurfaceExtent(nvr_fsr::mode.matches(pDesc->Width,pDesc->Height)
+-                                     && nier_compat::supported(m_device->properties()) ?
+-        VkExtent2D{2560u,1440u} : VkExtent2D{pDesc->Width,pDesc->Height});
++    if (nvr_fsr::menu || m_desc.Width != pDesc->Width || m_desc.Height != pDesc->Height) {
++      auto out=nvr_fsr::outputFor(pDesc->Width,pDesc->Height);
++      if (nvr_fsr::menu)
++        Logger::info(str::format("NVR buffers ",pDesc->Width,"x",pDesc->Height,
++                                 " FSR output ",out.w,"x",out.h));
++      m_presenter->setSurfaceExtent(out && nier_compat::supported(m_device->properties()) ?
++        VkExtent2D{out.w,out.h} : VkExtent2D{pDesc->Width,pDesc->Height});
++    }
+ 
+     m_desc = *pDesc;
+     CreateBackBuffers();
+@@ -478,7 +479,7 @@
+ 
+       cBlitter->present(contextObjects,
+         cBackBuffer, VkRect2D(),
+-        cDirect ? cSwapImage : ctx->temporalOutput(cSwapImage), VkRect2D(), cDirect);
++        ctx->temporalOutput(cSwapImage), VkRect2D(), cDirect);
+ 
+       // Submit current command list and present
+       ctx->synchronizeWsi(cSync);
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -4156,7 +4156,7 @@
+     if (shadow ? (info.extent.width != 2048 || info.extent.height != 2048 ||
+                   info.format != VK_FORMAT_R32_SFLOAT || info.sampleCount != 1)
+                : (((info.extent.width != 2560 || info.extent.height != 1440) &&
+-                    !nvr_fsr::mode.matches(info.extent.width,info.extent.height)) ||
++                    !nvr_fsr::matches(info.extent.width,info.extent.height)) ||
+                   (info.format != VK_FORMAT_R32_SFLOAT && info.format != VK_FORMAT_B10G11R11_UFLOAT_PACK32)))
+       return false;
+     unsigned n = ia.inputLayout->GetAttributeCount();
+@@ -4257,7 +4257,7 @@
+     const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
+     const auto ds=s.om.dsState ? s.om.dsState->Desc() : D3D11_DEPTH_STENCIL_DESC();
+     const auto cbx=s.om.cbState ? s.om.cbState->Desc() : D3D11_BLEND_DESC1();
+-    if (!nvr_fsr::mode.scene(info, nvr_fsr::seed) || info.format!=VK_FORMAT_R32_SFLOAT ||
++    if (!nvr_fsr::scene(info, nvr_fsr::seed) || info.format!=VK_FORMAT_R32_SFLOAT ||
+         (!s.om.dsState || (!ds.DepthEnable || ds.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ALL ||
+           ds.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL || ds.StencilEnable)) ||
+         cbx.AlphaToCoverageEnable || cbx.RenderTarget[0].BlendEnable || cbx.RenderTarget[0].LogicOpEnable) {
+@@ -4311,7 +4311,7 @@
+         !v.buffer->mesh || !i.buffer->mesh) return 0;
+     if (s.vs->GetCommonShader()->illuminated==1 && cmd.instanceCount!=1) return 0;
+     const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
+-    if (!nvr_fsr::mode.scene(info, nvr_fsr::lights) || info.format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
++    if (!nvr_fsr::scene(info, nvr_fsr::lights) || info.format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+       return 0;
+     for (const auto& t:s.so.targets) if (t.buffer) return 0;
+     if (!ia.inputLayout->GetAttributeCount() || !ia.inputLayout->GetBindingCount()) return 0;
+@@ -4390,6 +4390,10 @@
+     if(s.rs.numViewports!=1 || vp.TopLeftX!=0 || vp.TopLeftY!=0 ||
+         vp.Width!=2560 || vp.Height!=1440 || vp.MinDepth!=0 || vp.MaxDepth!=1 ||
+         !(s.om.sampleMask&1) || !s.om.cbState || !s.rs.state)return false;
++    // At 1:1 an FSR frame can look just like the native direct-present
++    // quad. Keep the final color conversion on the regular draw path
++    // so the temporal pass can redirect and present it.
++    if(nvr_fsr::menu && nvr_fsr::matches(2560,1440))return false;
+     D3D11_RASTERIZER_DESC rs={};
+     s.rs.state->GetDesc(&rs);
+     D3D11_BLEND_DESC1 bs={};
+@@ -4541,10 +4541,10 @@
+     const VkDrawIndexedIndirectCommand&     draw) {
+     if constexpr (!IsDeferred)
+       if (m_depth.geometry) {
+-        if (unlikely(nvr_fsr::mode.w) && m_temporalFrame!=m_depth.frame && m_state.om.rtvs[0] && m_state.om.dsv) {
++        if (unlikely(nvr_fsr::available) && m_temporalFrame!=m_depth.frame && m_state.om.rtvs[0] && m_state.om.dsv) {
+           const auto& v=m_state.om.rtvs[0]->GetImageView();
+           const auto& info=v->image()->info();
+-          if (nvr_fsr::mode.matches(info.extent.width,info.extent.height) && info.sampleCount==1 &&
++          if (nvr_fsr::matches(info.extent.width,info.extent.height) && info.sampleCount==1 &&
+               info.format==VK_FORMAT_R32_SFLOAT) {
+             const auto& b=m_state.cbv[D3D11ShaderType::eVertex].buffers[0];
+             if (b.buffer && b.constantOffset==0 && b.constantBound>=8 &&
+@@ -4556,7 +4556,10 @@
+                 if (std::abs(std::abs(camera[30])-1.f)<.001f && std::abs(camera[31])<.001f &&
+                     std::abs(camera[27]+.100001f)<.0001f) {
+                   m_temporalFrame=m_depth.frame;
+-                  EmitCs([camera](DxvkContext* ctx){ctx->temporalCamera(camera);});
++                  const auto size=info.extent;
++                  EmitCs([camera,size](DxvkContext* ctx){
++                    ctx->temporalCamera(camera,size.width,size.height);
++                  });
+                 }
+               }
+             }
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -45,7 +45,7 @@
+     
+     DxvkContext(const Rc<DxvkDevice>& device);
+     ~DxvkContext();
+-    void temporalCamera(const std::array<float,32>& camera);
++    void temporalCamera(const std::array<float,32>& camera,uint32_t width,uint32_t height);
+     Rc<DxvkImageView> temporalOutput(const Rc<DxvkImageView>& backBuffer);
+   private:
+     std::shared_ptr<struct NierTemporal> m_temporal;

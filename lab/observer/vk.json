@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_LOCAL_nier",
+    "type": "GLOBAL",
+    "library_path": "./trace.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Per-present metrics for a single-device DXVK benchmark"
+  }
+}

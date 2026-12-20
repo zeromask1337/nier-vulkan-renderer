@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "envelope.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,textureSize(depth,0))))return;
+    vec3 mv=motionAt(p);
+#if SPLIT
+    vec3 lo,hi,low,high,crossSum,a,b,c,d,e,f,g,h,i;
+    envelope(p,0,lo,hi,low,high,crossSum,a,b,c,d,e,f,g,h,i);
+    // Amortize the nine color loads over all destination pixels that
+    // use this source texel. Two velocity components share the bound planes.
+    imageStore(outA,p,vec4(mv.x,packY(lo.x),lo.yz));
+    imageStore(outB,p,vec4(mv.y,packY(hi.x),hi.yz));
+#else
+    imageStore(outVelocity,p,vec4(mv.xy,0,0));
+#endif
+    imageStore(outMask,p,vec4(mv.z));
+}

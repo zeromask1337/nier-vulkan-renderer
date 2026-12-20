@@ -1,0 +1,29 @@
+--- a/src/dxgi/meson.build
++++ b/src/dxgi/meson.build
+@@ -13,7 +13,7 @@
+   'dxgi_swapchain.cpp',
+ ]
+ 
+-dxgi_ld_args      = []
++dxgi_ld_args      = ['-lcomctl32']
+ dxgi_link_depends = []
+ 
+ if platform != 'windows'
+--- a/src/dxgi/dxgi_swapchain.cpp
++++ b/src/dxgi/dxgi_swapchain.cpp
+@@ -8,6 +8,7 @@
+ #include "../util/util_misc.h"
+ 
+ #include <d3d12.h>
++#include "nier_window.h"
+ 
+ namespace dxvk {
+   
+@@ -54,6 +55,7 @@
+     if (!m_is_d3d12) {
+       auto instance = pFactory->GetDXVKInstance();
+       m_hasLatencyControl = instance->options().latencySleep == Tristate::True;
++      nier_window::protect(m_window);
+     }
+   }
+   

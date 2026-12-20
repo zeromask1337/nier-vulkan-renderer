@@ -1,0 +1,677 @@
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "../dxvk/nier_device.h"
+ 
++#include "../util/timing.h"
+ namespace dxvk {
+ 
+   template<typename ContextType>
+@@ -4257,7 +4258,8 @@
+     const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
+     const auto ds=s.om.dsState ? s.om.dsState->Desc() : D3D11_DEPTH_STENCIL_DESC();
+     const auto cbx=s.om.cbState ? s.om.cbState->Desc() : D3D11_BLEND_DESC1();
+-    if (!nvr_fsr::mode.scene(info, nvr_fsr::seed) || info.format!=VK_FORMAT_R32_SFLOAT ||
++    if (((info.extent.width!=2560 || info.extent.height!=1440) &&
++        (info.sampleCount!=1 || !nvr_fsr::mode.matches(info.extent.width,info.extent.height) || !(n195::bits()&128u))) || info.format!=VK_FORMAT_R32_SFLOAT ||
+         (!s.om.dsState || (!ds.DepthEnable || ds.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ALL ||
+           ds.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL || ds.StencilEnable)) ||
+         cbx.AlphaToCoverageEnable || cbx.RenderTarget[0].BlendEnable || cbx.RenderTarget[0].LogicOpEnable) {
+@@ -4290,6 +4292,7 @@
+       m_prefix=std::move(batch);
+     }
+     if (m_seedCandidate) {
++      n195::point(n195::Seed,cmd.indexCount);
+       m_prefix->indices+=cmd.indexCount;
+       m_prefix->early.emplace_back(std::move(rec));
+     }
+@@ -4311,7 +4314,8 @@
+         !v.buffer->mesh || !i.buffer->mesh) return 0;
+     if (s.vs->GetCommonShader()->illuminated==1 && cmd.instanceCount!=1) return 0;
+     const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
+-    if (!nvr_fsr::mode.scene(info, nvr_fsr::lights) || info.format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
++    if (((info.extent.width!=2560 || info.extent.height!=1440) &&
++        (info.sampleCount!=1 || !nvr_fsr::mode.matches(info.extent.width,info.extent.height) || !(n195::bits()&64u))) || info.format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+       return 0;
+     for (const auto& t:s.so.targets) if (t.buffer) return 0;
+     if (!ia.inputLayout->GetAttributeCount() || !ia.inputLayout->GetBindingCount()) return 0;
+@@ -4474,7 +4478,8 @@
+     const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
+     if (info.format!=VK_FORMAT_R32_SFLOAT || (shadow ?
+         (info.extent.width!=2048 || info.extent.height!=2048 || info.sampleCount!=1) :
+-        (info.extent.width!=2560 || info.extent.height!=1440))) return false;
++        (((info.extent.width!=2560 || info.extent.height!=1440) &&
++        (info.sampleCount!=1 || !nvr_fsr::mode.matches(info.extent.width,info.extent.height) || !(n195::bits()&256u)))))) return false;
+     if (!ia.inputLayout->GetAttributeCount() || !ia.inputLayout->GetBindingCount()) return false;
+     auto attr=ia.inputLayout->GetInput(0).attribute();
+     auto binding=ia.inputLayout->GetInput(ia.inputLayout->GetAttributeCount()).binding();
+@@ -4488,6 +4493,7 @@
+       cache.positionCookie=cookie;
+       ++m_weldInit;
+       try {
++        n195::Span position(n195::Position,draw.indexCount);
+         nier::PositionStream remap;
+         if(!remap.build(*cache.mesh,*v.buffer->mesh)) return false;
+         auto create=[&](uint32_t flag, const void* src, uint32_t bytes) -> Rc<DxvkBuffer> {
+@@ -4514,6 +4520,7 @@
+     }
+     if (!cache.positionIndex || !cache.positionVertex) return false;
+     m_weldItems+=draw.indexCount;
++    if (!shadow && info.extent.width!=2560)n195::point(n195::Weld,draw.indexCount);
+     if (m_csDataType==D3D11CmdType::DrawIndexed && m_litBatch==256) {
+       auto* next=m_csChunk->pushData(m_csData,1u);
+       if (next) {
+@@ -4539,6 +4546,7 @@
+   template<typename ContextType>
+   void D3D11CommonContext<ContextType>::BatchDrawIndexed(
+     const VkDrawIndexedIndirectCommand&     draw) {
++    n195::Span timerDraw(n195::Draw,draw.indexCount,600);
+     if constexpr (!IsDeferred)
+       if (m_depth.geometry) {
+         if (unlikely(nvr_fsr::mode.w) && m_temporalFrame!=m_depth.frame && m_state.om.rtvs[0] && m_state.om.dsv) {
+@@ -4555,6 +4563,7 @@
+                 std::memcpy(camera.data(),bytes,sizeof(camera));
+                 if (std::abs(std::abs(camera[30])-1.f)<.001f && std::abs(camera[31])<.001f &&
+                     std::abs(camera[27]+.100001f)<.0001f) {
++                  n195::point(n195::Capture,m_depth.frame);
+                   m_temporalFrame=m_depth.frame;
+                   EmitCs([camera](DxvkContext* ctx){ctx->temporalCamera(camera);});
+                 }
+@@ -4575,7 +4584,7 @@
+       if (m_seed) depthSeed(draw);
+ 
+     if constexpr (!IsDeferred)
+-      if (m_weld && bindPositions(draw)) return;
++      if (m_weld && !(n195::bits()&4u) && bindPositions(draw)) return;
+     // Batch consecutive draws if there are no state changes
+     unsigned variant=0;
+     if constexpr (!IsDeferred)
+@@ -4837,7 +4846,9 @@
+       cRepresentation = depthBiasRepresentation
+     ] (DxvkContext* ctx) mutable {
+       if (cAtlas) {
+-        auto a = cAtlas->ticket.take(10000u);
++        n195::Span shadow(n195::Shadow);
++        auto a = cAtlas->ticket.take((n195::bits()&1u)?0u:10000u);
++        shadow.finish(uint32_t(a));
+         if (a == nier::DepthTicket::Action::Skip) {
+           ++cStats->skipped;
+           cAtlas->drop = true;
+@@ -5495,7 +5506,9 @@
+         cExtent    = SrcExtent
+       ] (DxvkContext* ctx) {
+         if (cTicket) {
+-          auto action = cTicket->take(cMode == 2 ? 20000 : 0);
++          n195::Span depth(n195::Depth);
++          auto action = cTicket->take(cMode == 2 && !(n195::bits()&2u) ? 20000 : 0);
++          depth.finish(uint32_t(action));
+           if (action == nier::DepthTicket::Action::Skip) {
+             ++cStats->skipped;
+             if (cMode != 1) return;
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -3,9 +3,8 @@
+ #include "d3d11_context_imm.h"
+ #include "d3d11_device.h"
+ #include "d3d11_initializer.h"
+-#include "../dxvk/nier_device.h"
+-#include "../util/util_env.h"
+-
++
++#include "../util/timing.h"
+ namespace dxvk {
+ 
+   D3D11Initializer::D3D11Initializer(
+@@ -25,24 +24,16 @@
+ 
+ 
+   void D3D11Initializer::NotifyContextFlush() {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
+-    // On this title immediate flushes can reset the 48 MiB upload batch
+-    // repeatedly without retiring its byte counter. Then a later small
+-    // allocation waits for the entire accumulated stream under m_mutex.
+-    // Append a progress marker in FIFO order after the corresponding uploads.
+-    // It retires with the next command list using the normal completion path.
+-    // No new submission, early reuse, larger budget, or removal of the cap.
+-    static const bool enabled = env::getEnvVar("SteamAppId") == "524220"
+-      && env::getExeName() == "NieRAutomata.exe" && env::getEnvVar("NIER_SCENE") == "1"
+-      && env::getEnvVar("NIER_STREAMING") != "0";
+-    if (enabled && nier_compat::supported(m_device->properties())) {
+-      const auto stats = m_stagingBuffer.getStatistics();
+-      if (stats.allocatedSinceLastReset) {
+-        EmitCs([
+-          signal = m_stagingSignal,
+-          bytes  = stats.allocatedTotal
+-        ] (DxvkContext* ctx) {
+-          ctx->signal(signal, bytes);
++    n195::Span lockTime(n195::InitLock,0,25);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    lockTime.stop();n195::Span holdTime(n195::LockHold,0,100);
++    const auto totals=m_stagingBuffer.getStatistics();
++    if(totals.allocatedSinceLastReset) {
++      auto progress=totals.allocatedTotal;
++      n195::point(n195::StageSignal,progress);
++      if(n195::bits()&8u) {
++        EmitCs([f=m_stagingSignal,progress](DxvkContext* ctx){
++          ctx->signal(f,progress);
+         });
+       }
+     }
+@@ -94,7 +85,9 @@
+     if (counterView == nullptr)
+       return;
+ 
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span lockTime(n195::InitLock,5,25);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    lockTime.stop();n195::Span holdTime(n195::LockHold,5,100);
+     m_transferCommands += 1;
+ 
+     EmitCs([
+@@ -113,7 +106,9 @@
+           D3D11CommonShader*          pShader,
+           size_t                      IcbSize,
+     const void*                       pIcbData) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span lockTime(n195::InitLock,3,25);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    lockTime.stop();n195::Span holdTime(n195::LockHold,3,100);
+     m_transferCommands += 1;
+ 
+     auto icbSlice = pShader->GetIcb();
+@@ -139,13 +134,18 @@
+   void D3D11Initializer::InitDeviceLocalBuffer(
+           D3D11Buffer*                pBuffer,
+     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span lockTime(n195::InitLock,1,25);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    lockTime.stop();n195::Span holdTime(n195::LockHold,1,100);
+ 
+     Rc<DxvkBuffer> buffer = pBuffer->GetBuffer();
+ 
+     if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {
+       auto stagingSlice = m_stagingBuffer.alloc(buffer->info().size);
+-      std::memcpy(stagingSlice.mapPtr(0), pInitialData->pSysMem, stagingSlice.length());
++      {
++        n195::Span copyTime(n195::CopyCPU,stagingSlice.length(),100);
++        std::memcpy(stagingSlice.mapPtr(0), pInitialData->pSysMem, stagingSlice.length());
++      }
+ 
+       m_transferCommands += 1;
+ 
+@@ -187,7 +187,9 @@
+   void D3D11Initializer::InitDeviceLocalTexture(
+           D3D11CommonTexture*         pTexture,
+     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span lockTime(n195::InitLock,2,25);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    lockTime.stop();n195::Span holdTime(n195::LockHold,2,100);
+     
+     // Image migt be null if this is a staging resource
+     Rc<DxvkImage> image = pTexture->GetImage();
+@@ -330,7 +332,9 @@
+     }
+ 
+     // Initialize the image on the GPU
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span lockTime(n195::InitLock,4,25);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    lockTime.stop();n195::Span holdTime(n195::LockHold,4,100);
+ 
+     EmitCs([
+       cImage = std::move(image)
+@@ -365,10 +369,12 @@
+     // calling thread and wait for some memory to actually get released.
+     VkDeviceSize stagingMemoryInFlight = stats.allocatedTotal - m_stagingSignal->value();
+ 
+-    if (stagingMemoryInFlight > MaxMemoryInFlight) {
++    const auto limit=(n195::bits()&16u)?2*MaxMemoryInFlight:MaxMemoryInFlight;
++    if (stagingMemoryInFlight > limit) {
+       ExecuteFlushLocked();
+ 
+-      m_stagingSignal->wait(stats.allocatedTotal - MaxMemoryInFlight);
++      n195::Span wait(n195::StageWait,stagingMemoryInFlight);
++      m_stagingSignal->wait(stats.allocatedTotal - limit);
+     } else if (m_transferCommands >= MaxCommandsPerSubmission || stats.allocatedSinceLastReset >= MaxMemoryPerSubmission) {
+       // Flush pending commands if there are a lot of updates in flight
+       // to keep both execution time and staging memory in check.
+@@ -387,6 +393,7 @@
+   void D3D11Initializer::ExecuteFlushLocked() {
+     DxvkStagingBufferStats stats = m_stagingBuffer.getStatistics();
+ 
++    n195::point(n195::StageFlush,stats.allocatedTotal);
+     EmitCs([
+       cSignal       = m_stagingSignal,
+       cSignalValue  = stats.allocatedTotal
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -1,4 +1,3 @@
+-#include "../util/nvr_fsr.h"
+ #include "d3d11_cmdlist.h"
+ #include <fstream>
+ #include "d3d11_context_imm.h"
+@@ -12,6 +11,7 @@
+ constexpr static uint32_t IncFlushIntervalUs = 250;
+ constexpr static uint32_t MaxPendingSubmits  = 6;
+ 
++#include "../util/timing.h"
+ namespace dxvk {
+   
+   D3D11ImmediateContext::D3D11ImmediateContext(
+@@ -300,6 +300,7 @@
+           D3D11_MAP                   MapType,
+           UINT                        MapFlags,
+           D3D11_MAPPED_SUBRESOURCE*   pMappedResource) {
++    n195::Span timerMap(n195::Map,MapType,600);
+     D3D10DeviceLock lock = LockContext();
+ 
+     if (unlikely(!pResource))
+@@ -465,6 +466,7 @@
+           D3D11_MAP                   MapType,
+           UINT                        MapFlags,
+           D3D11_MAPPED_SUBRESOURCE*   pMappedResource) {
++    n195::Span timerMapImage(n195::MapImage,MapType,100);
+     pResource->DisableProbeCache();
+     auto mapMode = pResource->GetMapMode();
+ 
+@@ -886,6 +888,7 @@
+ 
+ 
+   void D3D11ImmediateContext::SynchronizeCsThread(uint64_t SequenceNumber) {
++    n195::Span timerSync(n195::Sync,SequenceNumber,0);
+     D3D10DeviceLock lock = LockContext();
+     if (m_shadow.pending && SequenceNumber >= m_shadow.first) {
+       ++m_shadow.sync;
+@@ -916,6 +919,10 @@
+     if (m_depth.mode || m_depth.geometry || m_shadow.mode) {
+       auto& d = m_depth;
+       if (++d.frame - d.start > 1u) d.retire();
++      if (n195::active())
++        n195::point(n195::Light,uint64_t(m_illumStats[0])|(uint64_t(m_illumStats[1])<<16)|
++          (uint64_t(m_illumStats[2])<<32)|(uint64_t(m_illumStats[3])<<48));
++      for(auto& stat:m_illumStats)stat=0;
+       m_seedBatches=0;
+       m_fx={};
+       m_lastAtlasClear=nullptr;
+@@ -955,6 +962,7 @@
+           uint64_t                          SequenceNumber,
+           D3D11_MAP                         MapType,
+           UINT                              MapFlags) {
++    n195::Span timerResource(n195::Resource,MapType,0);
+     // Determine access type to wait for based on map mode
+     DxvkAccess access = MapType == D3D11_MAP_READ
+       ? DxvkAccess::Write
+@@ -1005,6 +1013,7 @@
+ 
+ 
+   void D3D11ImmediateContext::EmitCsChunk(DxvkCsChunkRef&& chunk) {
++    n195::Span timerStream(n195::Stream,0,500);
+     // Flush init commands so that the CS thread
+     // can processe them before the first use.
+     m_parent->FlushInitCommands();
+@@ -1148,14 +1157,16 @@
+     uint64_t chunkId = GetCurrentSequenceNumber();
+     uint64_t submissionId = m_submissionFence->value();
+ 
+-    // A validated camera and matching FSR grid were observed during
+-    // this or the previous frame. Only defer weak hints. Keep explicit
+-    // flushes, readbacks, pending strong hints and high-cost batches.
+-    if (nvr_fsr::batch && m_depth.geometry && nvr_fsr::defer(
+-        FlushType, m_flushTracker.getPendingType(), m_estimatedCost,
+-        GpuCostEstimate::MaxCostPerSubmission, m_depth.frame, m_temporalFrame,
+-        chunkId - m_flushSeqNum, 40u))
+-      return;
++    // Batch optional boundary hints only. Never postpone presentation,
++    // a known readback, a pending strong hint or a high-cost batch.
++    if (FlushType == GpuFlushType::ImplicitWeakHint
++     && m_flushTracker.getPendingType() >= GpuFlushType::ImplicitWeakHint
++     && m_estimatedCost < GpuCostEstimate::MaxCostPerSubmission) {
++      const uint32_t mask = n195::bits();
++      const uint32_t minimum = mask&65536u ? 40u : (mask&32768u ? 18u : 0u);
++      if (chunkId - m_flushSeqNum < minimum)
++        return;
++    }
+ 
+     if (m_flushTracker.considerFlush(FlushType, chunkId, submissionId, m_estimatedCost))
+       ExecuteFlush(FlushType, nullptr, false);
+@@ -1166,6 +1177,7 @@
+           GpuFlushType                FlushType,
+           HANDLE                      hEvent,
+           BOOL                        Synchronize) {
++    n195::Span timerFlush(n195::Flush,uint32_t(FlushType),0);
+     bool synchronizeSubmission = Synchronize && m_parent->Is11on12Device();
+ 
+     if (synchronizeSubmission)
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -8,6 +8,7 @@
+ #include "../util/util_win32_compat.h"
+ 
+ #include "../dxvk/nier_device.h"
++#include "../util/timing.h"
+ namespace dxvk {
+ 
+   static uint16_t MapGammaControlPoint(float x) {
+@@ -256,6 +257,7 @@
+           UINT                      SyncInterval,
+           UINT                      PresentFlags,
+     const DXGI_PRESENT_PARAMETERS*  pPresentParameters) {
++    n195::Span timerGame(n195::Game,m_frameId+1,0);
+     HRESULT hr = S_OK;
+ 
+     if (m_device->getDeviceStatus() != VK_SUCCESS)
+@@ -386,6 +388,7 @@
+ 
+ 
+   HRESULT D3D11SwapChain::PresentImage(UINT SyncInterval) {
++    n195::Span timerImage(n195::Image,m_frameId+1,0);
+     // Flush pending rendering commands before
+     auto immediateContext = m_parent->GetContext();
+     auto immediateContextLock = immediateContext->LockContext();
+@@ -416,7 +419,9 @@
+     PresenterSync sync;
+     Rc<DxvkImage> backBuffer;
+ 
++    n195::Span acq(n195::Acquire,m_frameId+1);
+     VkResult status = m_presenter->acquireNextImage(sync, backBuffer);
++    acq.stop();
+ 
+     if(target) {
+       // Only a matching acquired image may suppress the last command.
+@@ -464,6 +469,7 @@
+       cColorSpace     = m_colorSpace,
+       cFrameId        = m_frameId
+     ] (DxvkContext* ctx) {
++      n195::Span q(n195::Child,cFrameId);
+       // Update back buffer color space as necessary
+       if (!cDirect && cSwapImage->image()->info().colorSpace != cColorSpace) {
+         DxvkImageUsageInfo usage = { };
+@@ -664,6 +670,7 @@
+ 
+ 
+   void D3D11SwapChain::SyncFrameLatency() {
++    n195::Span timerLatency(n195::Latency,m_frameId,0);
+     // Wait for the sync event so that we respect the maximum frame latency
+     m_frameLatencySignal->wait(m_frameId - GetActualFrameLatency());
+ 
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -38,6 +38,7 @@
+ 
+ #include "../dxvk/nier_device.h"
+ 
++#include "../util/timing.h"
+ namespace dxvk {
+   
+   constexpr uint32_t D3D11DXGIDevice::DefaultFrameLatency;
+@@ -90,6 +91,7 @@
+     const D3D11_BUFFER_DESC*      pDesc,
+     const D3D11_SUBRESOURCE_DATA* pInitialData,
+           ID3D11Buffer**          ppBuffer) {
++    n195::Span timerBuffer(n195::Buffer,pDesc?pDesc->ByteWidth:0,0);
+     InitReturnPtr(ppBuffer);
+     
+     if (!pDesc)
+@@ -113,30 +115,35 @@
+         env::getEnvVar("SteamAppId")=="524220" && env::getExeName()=="NieRAutomata.exe";
+       const bool track = scene && pInitialData && !desc.CPUAccessFlags &&
+         desc.Usage == D3D11_USAGE_IMMUTABLE && nier_compat::supported(m_dxvkDevice->properties());
+-      static const bool pool=env::getEnvVar("NIER_STREAMING")!="0" &&
+-        env::getEnvVar("NIER_GEOMETRY_CACHE")=="1";
++      const bool packed=(n195::bits()&8192u)!=0;
++      const bool pool=packed && (n195::bits()&16384u)!=0;
+       const bool isIndex = desc.BindFlags==D3D11_BIND_INDEX_BUFFER;
+-      const bool big = pool && track && !desc.MiscFlags && pInitialData->pSysMem &&
++      const bool big = packed && track && !desc.MiscFlags && pInitialData->pSysMem &&
+         (isIndex || desc.BindFlags==D3D11_BIND_VERTEX_BUFFER) && !desc.StructureByteStride &&
+         desc.ByteWidth>=(1u<<20) && desc.ByteWidth<=(32u<<20) &&
+         !(desc.ByteWidth % (isIndex ? 2u : 28u));
+       BufferPool::Key key{desc.ByteWidth,desc.BindFlags,desc.StructureByteStride};
+       BufferPool::Value cached{};
+       bool store=false;
+-      if (big) {
++      if (big && pool) {
++        n195::Span find(n195::Find,desc.ByteWidth);
+         if (BufferPool::hasSpace(m_dxvkAdapter->getMemoryHeapInfo(),
+             m_dxvkAdapter->memoryProperties(),VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+           cached = m_nierBuffers.find(key,pInitialData->pSysMem);
+           store = !cached.buffer;
++          if (!store) n195::point(n195::Hit,desc.ByteWidth);
+         } else {
+           m_nierBuffers.clear();
+         }
+       }
++      n195::Span create(n195::Create,desc.ByteWidth,50);
+       const Com<D3D11Buffer> buffer = new D3D11Buffer(this, &desc, nullptr, cached.buffer);
++      create.stop();n195::Span init(n195::Init,desc.ByteWidth,50);
+ 
+       if (!cached.buffer && !(desc.MiscFlags & D3D11_RESOURCE_MISC_TILE_POOL))
+         m_initializer->InitBuffer(buffer.ptr(), pInitialData);
++      init.stop();
+ 
+       if (track && !desc.MiscFlags
+        && (desc.BindFlags == D3D11_BIND_VERTEX_BUFFER || desc.BindFlags == D3D11_BIND_INDEX_BUFFER)) {
+@@ -153,17 +160,22 @@
+             if (fits(order)) buffer->presentQuad=3;
+           } else if (fits(display)) buffer->presentQuad=1;
+           else if (fits(coords)) buffer->presentQuad=2;
+-          if (desc.BindFlags==D3D11_BIND_VERTEX_BUFFER) buffer->wind=nier::Wind::read(pInitialData->pSysMem,desc.ByteWidth);
+-          if (store || cached.buffer) {
++          if (desc.BindFlags==D3D11_BIND_VERTEX_BUFFER) {
++            n195::Span w(n195::Wind,desc.ByteWidth);
++            buffer->wind=nier::Wind::read(pInitialData->pSysMem,desc.ByteWidth);
++          }
++          n195::Span m(n195::Mesh,desc.ByteWidth);
++          if (big) {
+             if (!cached.bytes)
+               cached.bytes=nier::snapshot(pInitialData->pSysMem,desc.ByteWidth);
+             buffer->mesh=nier::Mesh::attach(cached.bytes,isIndex);
+             if (store && buffer->mesh)
+               m_nierBuffers.put(key,{std::move(cached.bytes),buffer->GetBuffer()});
+-          } else {
+-            buffer->mesh = nier::Mesh::capture(pInitialData->pSysMem, desc.ByteWidth,
+-                                                isIndex, true);
+-          }
++          } else
++          if (!(n195::bits()&32u) || desc.ByteWidth<524288)
++          buffer->mesh = nier::Mesh::capture(pInitialData->pSysMem, desc.ByteWidth,
++                                              desc.BindFlags == D3D11_BIND_INDEX_BUFFER,
++                                              true);
+         } catch (const std::bad_alloc&) {
+           // Optional host cache. The GPU buffer remains usable.
+         }
+@@ -283,6 +295,7 @@
+     const D3D11_TEXTURE2D_DESC1*  pDesc,
+     const D3D11_SUBRESOURCE_DATA* pInitialData,
+           ID3D11Texture2D1**      ppTexture2D) {
++    n195::Span timerTexture(n195::Texture,(uint64_t(pDesc->Width)<<32)|pDesc->Height,0);
+     D3D11_COMMON_TEXTURE_DESC desc;
+     desc.Width          = pDesc->Width;
+     desc.Height         = pDesc->Height;
+@@ -2128,6 +2141,7 @@
+     const void*                   pShaderBytecode,
+           size_t                  BytecodeLength,
+     const DxvkIrShaderCreateInfo& ModuleInfo) {
++    n195::Span timerShader(n195::Shader,0,0);
+     if (!BytecodeLength || !pShaderBytecode)
+       return E_INVALIDARG;
+ 
+--- a/src/d3d11/nier_geometry.h
++++ b/src/d3d11/nier_geometry.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "../util/timing.h"
+ #include "nier_buffer_pool.h"
+ #include <algorithm>
+ #include <array>
+@@ -392,6 +393,16 @@
+       if (index) {
+         output->indices.assign(p, p+bytes);
+       } else {
++        if (!(n195::bits()&1024u)) {
++        if (bones) {
++          output->skin.resize(bytes/28);
++          for (size_t j=0;j<output->skin.size();j++)
++            std::memcpy(&output->skin[j],p+j*28+20,8);
++        }
++        output->positions.resize(bytes/28);
++        for (size_t j=0; j<output->positions.size(); j++)
++          std::memcpy(&output->positions[j], p+j*28, 12);
++        } else {
+         // The source is interleaved. Read it once, populating both
+         // arrays in order. Never materialize two large zero-filled arrays
+         // or perform arithmetic on possibly non-finite vertex data.
+@@ -403,6 +414,7 @@
+           std::memcpy(&output->positions.emplace_back(), p+j*28, sizeof(Point));
+           if (bones)
+             std::memcpy(&output->skin.emplace_back(), p+j*28+20, sizeof(Joint));
++        }
+         }
+       }
+       return output;
+--- a/src/dxvk/dxvk_cs.cpp
++++ b/src/dxvk/dxvk_cs.cpp
+@@ -1,5 +1,6 @@
+ #include "dxvk_cs.h"
+ 
++#include "../util/timing.h"
+ namespace dxvk {
+   
+   DxvkCsChunk::DxvkCsChunk() {
+@@ -123,6 +124,7 @@
+       auto& entry = m_queueOrdered.queue.emplace_back();
+       entry.chunk = std::move(chunk);
+       entry.seq = seq;
++      n195::point(n195::Dispatch,seq);
+ 
+       m_condOnAdd.notify_one();
+     }
+@@ -211,6 +213,7 @@
+           if (unlikely(!pred())) {
+             auto t0 = dxvk::high_resolution_clock::now();
+ 
++            n195::Span idle(n195::Idle,0,500);
+             m_condOnAdd.wait(lock, [&] {
+               return pred();
+             });
+@@ -247,7 +250,9 @@
+ 
+           m_context->addStatCtr(DxvkStatCounter::CsChunkCount, 1);
+ 
++          n195::Span run(n195::Run,isHighPrio ? 0u : entry.seq);
+           entry.chunk->executeAll(m_context.ptr());
++          run.stop();
+ 
+           if (entry.seq) {
+             // Use a separate mutex for the chunk counter, this will only
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -1,6 +1,7 @@
+ #include "dxvk_device.h"
+ #include "dxvk_queue.h"
+ 
++#include "../util/timing.h"
+ namespace dxvk {
+   
+   DxvkSubmissionQueue::DxvkSubmissionQueue(DxvkDevice* device, const DxvkQueueCallback& callback)
+@@ -46,6 +47,7 @@
+           DxvkSubmitInfo            submitInfo,
+           DxvkLatencyInfo           latencyInfo,
+           DxvkSubmitStatus*         status) {
++    n195::Span timerSubmit(n195::Submit,0,0);
+     std::unique_lock<dxvk::mutex> lock(m_mutex);
+ 
+     m_finishCond.wait(lock, [this] {
+@@ -162,6 +164,7 @@
+               trackedSubmitId = entry.latency.frameId;
+           }
+ 
++          n195::Span x(n195::Execute,trackedSubmitId);
+           entry.result = entry.submit.cmdList->submit(
+             m_semaphores, m_timelines, trackedSubmitId);
+           entry.timelines = m_timelines;
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -8,6 +8,7 @@
+ #include "dxvk_memory.h"
+ #include "nier_device.h"
+ #include "../util/util_env.h"
++#include "../util/timing.h"
+ #include "dxvk_sparse.h"
+ 
+ namespace dxvk {
+@@ -1385,6 +1386,7 @@
+     DxvkDeviceMemory result = { };
+     result.size = size;
+ 
++    n195::Span alloc(n195::AllocMem,(uint64_t(type.index)<<48)|size);
+     if (vk->vkAllocateMemory(vk->device(), &memoryInfo, nullptr, &result.memory)) {
+       freeEmptyChunksInHeap(*type.heap, VkDeviceSize(-1), high_resolution_clock::time_point());
+ 
+@@ -1392,6 +1394,7 @@
+         return DxvkDeviceMemory();
+     }
+ 
++    alloc.stop();
+     // Technically redundant if EXT_memory_priority is also supported, but this shouldn't hurt
+     if (m_device->features().extPageableDeviceLocalMemory.pageableDeviceLocalMemory)
+       vk->vkSetDeviceMemoryPriorityEXT(vk->device(), result.memory, priorityInfo.priority);
+@@ -1785,9 +1788,7 @@
+           // 64 MiB staging chunks for longer on this host memory type.
+           // Device-local heaps (including BAR), pressure, allocation
+           // failures and teardown keep their original eviction rules.
+-          static const bool enabled = env::getEnvVar("SteamAppId") == "524220"
+-            && env::getExeName() == "NieRAutomata.exe" && env::getEnvVar("NIER_SCENE") == "1"
+-            && env::getEnvVar("NIER_STREAMING") != "0";
++          const bool enabled = (n195::bits()&2048u)!=0;
+           constexpr VkDeviceSize MiB = 1ull << 20;
+           const bool retain = enabled && &pool == &type.mappedPool
+             && type.properties.propertyFlags == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+@@ -1795,11 +1796,14 @@
+             && chunk.memory.size == 64 * MiB && unusedMemory <= 128 * MiB
+             && heapBudget >= 1024 * MiB && heapAllocated <= heapBudget - 512 * MiB
+             && nier_compat::supported(m_device->properties());
++          if (retain && time - chunk.unusedTime >= std::chrono::seconds(20))
++            n195::point(n195::KeepMem,(uint64_t(type.index)<<48)|chunk.memory.size);
+           shouldFree = time - chunk.unusedTime >= std::chrono::seconds(retain ? 90 : 20);
+         }
+       }
+ 
+       if (shouldFree) {
++        n195::point(n195::FreeMem,(uint64_t(type.index)<<48)|chunk.memory.size);
+         freeDeviceMemory(type, chunk.memory);
+         heapAllocated -= chunk.memory.size;
+ 
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "../wsi/wsi_window.h"
+ 
++#include "../util/timing.h"
+ namespace dxvk {
+ 
+   const std::array<std::pair<VkColorSpaceKHR, VkColorSpaceKHR>, 2> Presenter::s_colorSpaceFallbacks = {{
+@@ -172,6 +173,7 @@
+ 
+ 
+   VkResult Presenter::presentImage(uint64_t frameId, const Rc<DxvkLatencyTracker>& tracker) {
++    n195::Span timerQueue(n195::Queue,frameId,0);
+     PresenterSync& currSync = m_semaphores.at(m_frameIndex);
+ 
+     VkPresentIdKHR presentId = { VK_STRUCTURE_TYPE_PRESENT_ID_KHR };
+@@ -209,8 +211,10 @@
+       fenceInfo.pNext = const_cast<void*>(std::exchange(info.pNext, &fenceInfo));
+     }
+ 
++    n195::Span q(n195::Present,frameId);
+     VkResult status = m_vkd->vkQueuePresentKHR(
+       m_device->queues().graphics.queueHandle, &info);
++    q.stop();
+ 
+     // Maintain valid state if presentation succeeded, even if we want to
+     // recreate the swapchain. Spec says that 'queue' operations, i.e. the

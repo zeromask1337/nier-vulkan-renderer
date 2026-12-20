@@ -1,0 +1,85 @@
+# NieR Vulkan Renderer 2.4
+
+An unofficial performance mod for **NieR:Automata on Steam, Linux x86-64 and Proton**. One download includes the Full profile and an experimental MSAA fallback. No native Windows, Game Pass or console build is included.
+
+## Which profile will I get?
+
+| Profile | Who can try it | What changes |
+| --- | --- | --- |
+| **Full** | At least one compatible Vulkan 1.3+ GPU, matching Steam build, English UI | Custom DXVK, Vulkan scene and lighting work, geometry caching, compact fog, AMD FSR 3.1 for 3D gameplay, native-resolution UI, optional high-FPS timing plugin |
+| **MSAA** | Linux/Proton users on the same game build with working DXVK and MSAA | One Vulkan layer changes shading on recognized multisample pipelines. Keeps the existing Proton DXVK, menus, resolution and frame limit. No FSR or timing download. |
+
+**Automatic selection** chooses Full if at least one visible hardware GPU passes the Vulkan check, including on multi-GPU systems. If the check fails, the launcher selects MSAA. CPU renderers are excluded. There is no GPU model or driver version restriction.
+
+The same GPU must support all of the following.
+
+- Vulkan 1.3 or newer
+- `maxUniformBufferRange >= 65536` (64 KiB)
+- `shaderSignedZeroInfNanPreserveFloat32`
+- `vulkanMemoryModelDeviceScope`
+- `shaderStorageImageExtendedFormats`
+- `shaderStorageImageWriteWithoutFormat`
+
+**Full has only been tested in-game on a GeForce GTX 980 Ti with NVIDIA Linux driver 580.196.11.** Other GPUs are untested and experimental. The test system used Proton 11.0-3, Steam Linux Runtime 4, a Core i5-11400F and 32 GB RAM. Steam Deck, Flatpak, multiple monitors and other languages are untested.
+
+Both profiles require the regular 64-bit executable from Steam AppID 524220, build 26534214. They check the executable SHA-256 and skip the mod if the hash differs or a local dinput8.dll, dxgi.dll or d3d11.dll is present. The compatibility executable is unsupported.
+
+## Install
+
+Use desktop Steam with Proton and working Vulkan. Start the unmodified game once, close it, back up your saves and copy your existing Steam Launch Options somewhere safe. Start with no other rendering or timing mods. Use a writable Linux filesystem under your home directory with executable permissions and normal symlink support. Allow at least 1 GiB free for Full. Avoid installing inside the Steam game or Proton folders.
+
+1. Download **NieR-Vulkan-2.4-Proton.zip** and the adjacent **NieR-Vulkan-2.4-SHA256SUMS**. In the download directory run the following.
+
+   ```bash
+   sha256sum -c NieR-Vulkan-2.4-SHA256SUMS
+   unzip NieR-Vulkan-2.4-Proton.zip
+   cd nier-vulkan-2.4
+   ```
+
+2. Choose **one** installation method.
+
+   - **Per user, recommended.** Run `bash install.sh`. This checks the manifest, copies the release to `~/.local/share/nier-vulkan-2.4` (or XDG_DATA_HOME) and prints the Steam command. No sudo. Existing installations are preserved.
+   - **Portable.** Keep the extracted folder in a permanent location and run `./run.sh --check` there. If permissions were lost, run `chmod u+x *.sh bridge/*.sh bridge/shading/run.sh packaging/check-gpu` first. The check verifies the package and probes the GPU. It does not launch the game.
+
+3. Copy the printed line, including the quotes and literal `%command%`, into **Steam → Library → NieR:Automata → Properties → General → Launch Options**. Replace the previous options for the first test. Example only, use the actual absolute path printed on your system.
+
+   ```sh
+   "/absolute/path/to/nier-vulkan-2.4/run.sh" %command%
+   ```
+
+4. Start from Steam. To force the MSAA profile even when the GPU check passes, add `NIER_PROFILE=msaa ` before the opening quote. To require Full and pass through to the ordinary Steam command if its GPU check fails, use `NIER_PROFILE=full `. Keep the wrapper path unchanged. Never launch the internal engine or bridge scripts directly.
+
+The launcher requires Bash, GNU coreutils, x86-64 Vulkan, libcrypto.so.3 and a recent C++ runtime. The prebuilt Full layer uses GLIBC_2.34 and CXXABI_1.3.15. Full additionally needs Python 3 and curl for the first uncapped launch. It creates private temporary copies of the game executable and English UI archive, removing them on normal exit. An interrupted launch can leave a hidden `bridge/.run.*` directory. Never share that directory or re-upload a used installation.
+
+## Settings and trade-offs
+
+**Full** starts at Balanced with compact fog and geometry caching. Choose **Settings → Screen → Resolution** for display size and **AMD FSR 3.1** for reconstruction. Confirm Yes to save, or decline or wait for the timeout to revert. The confirmed preset in `fsr-mode.txt` takes precedence over the launcher default. Normal game settings and saves still use their usual location. Legacy NVR inputs of 1504×848 and 1712×960 initially map to 1440p output.
+
+**AMD FSR 3.1 applies only to 3D gameplay.** The title screen, settings and pause menus, and HUD render at the native output resolution without FSR jitter or upscaling. At 2560×1440 with Balanced, for example, the 3D scene renders at 1504×848 while the UI stays at 2560×1440.
+
+| FSR preset | 3D scene at 2560×1440 | 3D scene at 1920×1080 |
+| --- | --- | --- |
+| Off | 2560×1440 | 1920×1080 |
+| Native AA | 2560×1440 | 1920×1080 |
+| Quality | 1712×960 | 1280×720 |
+| Balanced | 1504×848 | 1136×640 |
+| Performance | 1280×720 | 960×540 |
+| Ultra Perf. | 848×480 | 640×360 |
+
+Native AA uses all output pixels. Select Off to re-enable the game's regular AA choices. FSR uses camera motion and has no frame generation. Fine fabric, moving characters and foliage may leave trails. Try Quality, Native AA or Off. Compact fog trades detail for speed. Prefix `NIER_FOG=full` to restore full-resolution fog or `NIER_GEOMETRY_CACHE=0` to reduce retained geometry. Use `NIER_KEEP_WINDOW=0` to disable the left Super focus workaround.
+
+**Full defaults to uncapped.** It fetches [Kajcsi's AutomataHighFPS](https://github.com/Kajcsi/AutomataHighFPS/tree/00415427bbb2bb8e4267c4c597374ac6e5a3e3e9) and its INI from a pinned GitHub revision on first use and verifies both SHA-256 values before use. To avoid the download and keep stock timing, prefix the Steam command with `NIER_FPS=stock `. With the plugin active, F11 toggles its 60 FPS fallback. Three patch patterns did not match in testing. Fishing, camera behavior, transitions and other gameplay can be timing-sensitive. Whole-game simulation parity is unverified. External limiters and the compositor can still affect delivery.
+
+**MSAA** needs the game's own MSAA enabled. Try 4× first. It targets excess per-sample shading while retaining multisample coverage. It has no expected benefit with AA Off or SMAA. A different Proton shader compiler may produce no matches. Try `NIER_SHADING=solid` if thin edges or foliage look worse. For diagnosis, temporarily prefix `PROTON_LOG=1 ` and search the Proton log for `NieR per-pixel shading: first pipeline enabled`. A loaded layer alone does not establish a match.
+
+## What was measured?
+
+At the southern overlook with 1440p output and Balanced, the final two renderer changes saved 0.128 ms on average over six paired stationary comparisons. Mean FPS rose from 134.02 to 136.36. The 99th-percentile frame time was 8.54 ms, above the 8.33 ms budget for 120 FPS. This compares two development builds on one machine. It is neither a stock comparison nor a guarantee of 120 FPS. All six presets were checked in gameplay at 1080p and 1440p on that system. The fallback profile has no cross-GPU benchmark.
+
+## Rollback and support
+
+Close the game, restore your previous Steam Launch Options and restart. Remove the extracted or installed version directory only when you no longer need its preferences. This leaves Steam, Proton, your saves and any in-game graphics changes in place. To upgrade, use a fresh directory, then switch the Steam command. Avoid copying old dependencies across releases.
+
+For a bug report include your GPU, exact driver, Proton version, game build, language, profile, output resolution, AA or FSR mode, area and steps to reproduce. Redact personal paths from logs. Do not send game binaries, archives, saves or the private launch directory.
+
+[Third-party credits and notices](NOTICES.md) · [Device check source](packaging/check-gpu.cpp)

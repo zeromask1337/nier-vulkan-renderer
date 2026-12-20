@@ -1,0 +1,33 @@
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -116,11 +116,13 @@
+       static const bool pool=env::getEnvVar("NIER_STREAMING")!="0" &&
+         env::getEnvVar("NIER_GEOMETRY_CACHE")=="1";
+       const bool isIndex = desc.BindFlags==D3D11_BIND_INDEX_BUFFER;
+-      const bool big = pool && track && !desc.MiscFlags && pInitialData->pSysMem &&
++      BufferPool::Key key{desc.ByteWidth,desc.BindFlags,desc.StructureByteStride};
++      const bool eligible = pool && track && !desc.MiscFlags && pInitialData->pSysMem &&
+         (isIndex || desc.BindFlags==D3D11_BIND_VERTEX_BUFFER) && !desc.StructureByteStride &&
+-        desc.ByteWidth>=(1u<<20) && desc.ByteWidth<=(32u<<20) &&
+-        !(desc.ByteWidth % (isIndex ? 2u : 28u));
+-      BufferPool::Key key{desc.ByteWidth,desc.BindFlags,desc.StructureByteStride};
++        desc.ByteWidth>=(1u<<20) && desc.ByteWidth<=(32u<<20);
++      static const bool companions=env::getEnvVar("NIER_COMPANIONS")=="1";
++      const bool opaque=eligible && !isIndex && companions && m_nierBuffers.hasParent(key);
++      const bool big = eligible && (opaque || !(desc.ByteWidth % (isIndex ? 2u : 28u)));
+       BufferPool::Value cached{};
+       bool store=false;
+       if (big) {
+@@ -157,9 +159,9 @@
+           if (store || cached.buffer) {
+             if (!cached.bytes)
+               cached.bytes=nier::snapshot(pInitialData->pSysMem,desc.ByteWidth);
+-            buffer->mesh=nier::Mesh::attach(cached.bytes,isIndex);
+-            if (store && buffer->mesh)
+-              m_nierBuffers.put(key,{std::move(cached.bytes),buffer->GetBuffer()});
++            if (!opaque) buffer->mesh=nier::Mesh::attach(cached.bytes,isIndex);
++            if (store && (opaque || buffer->mesh))
++              m_nierBuffers.put(key,{std::move(cached.bytes),buffer->GetBuffer()},opaque);
+           } else {
+             buffer->mesh = nier::Mesh::capture(pInitialData->pSysMem, desc.ByteWidth,
+                                                 isIndex, true);

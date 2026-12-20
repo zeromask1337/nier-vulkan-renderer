@@ -1,0 +1,504 @@
+--- a/src/dxvk/dxvk_cs.cpp
++++ b/src/dxvk/dxvk_cs.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include "dxvk_cs.h"
+ 
+ namespace dxvk {
+@@ -116,17 +117,29 @@
+   
+   uint64_t DxvkCsThread::dispatchChunk(DxvkCsChunkRef&& chunk) {
+     uint64_t seq;
+-
++    const bool record=n195::active();
++    uint64_t a=record?n195::now():0,b=0,c=0,d=0;
+     { std::unique_lock<dxvk::mutex> lock(m_mutex);
++      if (record) b=n195::now();
+       seq = ++m_queueOrdered.seqDispatch;
+-
+       auto& entry = m_queueOrdered.queue.emplace_back();
+       entry.chunk = std::move(chunk);
+       entry.seq = seq;
+-
++      if (record) c=n195::now();
+       m_condOnAdd.notify_one();
+-    }
+-    
++      if (record) d=n195::now();
++    }
++    // Record AFTER releasing m_mutex. Slow sends have a full stage breakdown.
++    if (record) {
++      auto e=n195::now();
++      n195::push(n195::Dispatch,a,e,seq);
++      if (e-a>=52000) {
++        n195::push(n195::EnqueueWait,a,b,seq);
++        n195::push(n195::EnqueueInsert,b,c,seq);
++        n195::push(n195::EnqueueSignal,c,d,seq);
++        n195::push(n195::EnqueueUnlock,d,e,seq);
++      }
++    }
+     return seq;
+   }
+ 
+@@ -200,6 +213,7 @@
+ 
+     try {
+       while (!m_stopped.load()) {
++        uint64_t sleepFrom=0,awakeAt=0;
+         { std::unique_lock<dxvk::mutex> lock(m_mutex);
+ 
+           auto pred = [this] { return
+@@ -211,10 +225,12 @@
+           if (unlikely(!pred())) {
+             auto t0 = dxvk::high_resolution_clock::now();
+ 
++            if (n195::active()) sleepFrom=n195::now();
+             m_condOnAdd.wait(lock, [&] {
+               return pred();
+             });
+ 
++            if (sleepFrom) awakeAt=n195::now();
+             auto t1 = dxvk::high_resolution_clock::now();
+             m_device->addStatCtr(DxvkStatCounter::CsIdleTicks, std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+           }
+@@ -225,6 +241,7 @@
+           m_hasHighPrio.store(false, std::memory_order_release);
+         }
+ 
++        if (sleepFrom) n195::push(n195::WorkerWake,sleepFrom,awakeAt,ordered.empty()?0:ordered.front().seq);
+         size_t orderedIndex = 0u;
+         size_t highPrioIndex = 0u;
+ 
+@@ -247,7 +264,9 @@
+ 
+           m_context->addStatCtr(DxvkStatCounter::CsChunkCount, 1);
+ 
++          n195::Span processing(n195::Run,isHighPrio?0:entry.seq);
+           entry.chunk->executeAll(m_context.ptr());
++          processing.stop();
+ 
+           if (entry.seq) {
+             // Use a separate mutex for the chunk counter, this will only
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include <algorithm>
+ 
+ #include "dxvk_device.h"
+@@ -209,8 +210,11 @@
+       fenceInfo.pNext = const_cast<void*>(std::exchange(info.pNext, &fenceInfo));
+     }
+ 
++    n195::calibrate();
++    n195::Span present(n195::Present,frameId);
+     VkResult status = m_vkd->vkQueuePresentKHR(
+       m_device->queues().graphics.queueHandle, &info);
++    present.stop();
+ 
+     // Maintain valid state if presentation succeeded, even if we want to
+     // recreate the swapchain. Spec says that 'queue' operations, i.e. the
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include "nier_surface.h"
+ #include <algorithm>
+ #include <cstring>
+@@ -90,6 +91,7 @@
+     const D3D11_BUFFER_DESC*      pDesc,
+     const D3D11_SUBRESOURCE_DATA* pInitialData,
+           ID3D11Buffer**          ppBuffer) {
++    n195::Span probeBuffer(n195::Buffer,pDesc?pDesc->ByteWidth:0,0);
+     InitReturnPtr(ppBuffer);
+     
+     if (!pDesc)
+@@ -120,7 +122,7 @@
+       const bool eligible = pool && track && !desc.MiscFlags && pInitialData->pSysMem &&
+         (isIndex || desc.BindFlags==D3D11_BIND_VERTEX_BUFFER) && !desc.StructureByteStride &&
+         desc.ByteWidth>=(1u<<20) && desc.ByteWidth<=(32u<<20);
+-      static const bool companions=env::getEnvVar("NIER_COMPANIONS")=="1";
++      const bool companions=eligible && (n195::bits()&1u)!=0;
+       const bool opaque=eligible && !isIndex && companions && m_nierBuffers.hasParent(key);
+       const bool big = eligible && (opaque || !(desc.ByteWidth % (isIndex ? 2u : 28u)));
+       BufferPool::Value cached{};
+@@ -130,12 +132,15 @@
+             m_dxvkAdapter->memoryProperties(),VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+             companions ? companionBudget : 0)) {
++          n195::Span search(n195::Find,desc.ByteWidth);
+           if (opaque) {
+             auto hit = m_nierCompanions.find(key,pInitialData->pSysMem);
+             cached = {std::move(hit.bytes),std::move(hit.buffer)};
+           } else {
+             cached = m_nierBuffers.find(key,pInitialData->pSysMem);
+           }
++          search.stop();
++          if (cached.buffer) n195::point(n195::Hit,desc.ByteWidth);
+           store = !cached.buffer;
+         } else {
+           m_nierBuffers.clear();
+@@ -294,6 +299,7 @@
+     const D3D11_TEXTURE2D_DESC1*  pDesc,
+     const D3D11_SUBRESOURCE_DATA* pInitialData,
+           ID3D11Texture2D1**      ppTexture2D) {
++    n195::Span probeTexture(n195::Texture,(uint64_t(pDesc->Width)<<32)|pDesc->Height,0);
+     D3D11_COMMON_TEXTURE_DESC desc;
+     desc.Width          = pDesc->Width;
+     desc.Height         = pDesc->Height;
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include <cstring>
+ 
+ #include "d3d11_context_imm.h"
+@@ -25,7 +26,10 @@
+ 
+ 
+   void D3D11Initializer::NotifyContextFlush() {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+     // On this title immediate flushes can reset the 48 MiB upload batch
+     // repeatedly without retiring its byte counter. Then a later small
+     // allocation waits for the entire accumulated stream under m_mutex.
+@@ -78,7 +82,10 @@
+ 
+ 
+   void D3D11Initializer::InitReservedTarget(const Rc<DxvkImage>& image) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+     m_transferCommands += 1;
+     EmitCs([cImage = image] (DxvkContext* ctx) {
+       ctx->initImage(cImage, VK_IMAGE_LAYOUT_UNDEFINED);
+@@ -94,7 +101,10 @@
+     if (counterView == nullptr)
+       return;
+ 
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+     m_transferCommands += 1;
+ 
+     EmitCs([
+@@ -113,7 +123,10 @@
+           D3D11CommonShader*          pShader,
+           size_t                      IcbSize,
+     const void*                       pIcbData) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+     m_transferCommands += 1;
+ 
+     auto icbSlice = pShader->GetIcb();
+@@ -139,13 +152,18 @@
+   void D3D11Initializer::InitDeviceLocalBuffer(
+           D3D11Buffer*                pBuffer,
+     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+ 
+     Rc<DxvkBuffer> buffer = pBuffer->GetBuffer();
+ 
+     if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {
+       auto stagingSlice = m_stagingBuffer.alloc(buffer->info().size);
++      n195::Span bytes(n195::CopyCPU,stagingSlice.length());
+       std::memcpy(stagingSlice.mapPtr(0), pInitialData->pSysMem, stagingSlice.length());
++      bytes.stop();
+ 
+       m_transferCommands += 1;
+ 
+@@ -187,7 +205,10 @@
+   void D3D11Initializer::InitDeviceLocalTexture(
+           D3D11CommonTexture*         pTexture,
+     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+     
+     // Image migt be null if this is a staging resource
+     Rc<DxvkImage> image = pTexture->GetImage();
+@@ -330,7 +351,10 @@
+     }
+ 
+     // Initialize the image on the GPU
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+ 
+     EmitCs([
+       cImage = std::move(image)
+@@ -345,7 +369,10 @@
+ 
+   void D3D11Initializer::InitTiledTexture(
+           D3D11CommonTexture*         pTexture) {
+-    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    n195::Span waitInit(n195::InitLock,__LINE__,100);
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    waitInit.stop();
++    n195::Span lockDuration(n195::LockHold,__LINE__,500);
+ 
+     EmitCs([
+       cImage = pTexture->GetImage()
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include "../util/nvr_fsr.h"
+ #include "d3d11_cmdlist.h"
+ #include <fstream>
+@@ -300,6 +301,7 @@
+           D3D11_MAP                   MapType,
+           UINT                        MapFlags,
+           D3D11_MAPPED_SUBRESOURCE*   pMappedResource) {
++    n195::Span probeMap(n195::Map,MapType,500);
+     D3D10DeviceLock lock = LockContext();
+ 
+     if (unlikely(!pResource))
+@@ -370,6 +372,9 @@
+       // it as the 'new' mapped slice. This assumes that the
+       // only way to invalidate a buffer is by mapping it.
+       auto bufferSlice = pResource->DiscardSlice(&m_allocationCache);
++      if (bufferSize>=524288 && n195::active())
++        n195::point(n195::Access,uint64_t(bufferSize) | (uint64_t(pResource->Desc()->BindFlags)<<32) |
++          (uint64_t(bufferSlice->getMemoryProperties())<<48));
+       pMappedResource->pData      = bufferSlice->mapPtr();
+       if (m_depth.geometry) {
+         if (auto mirror = pResource->prepareConstants(m_depth.frame)) {
+@@ -886,6 +891,7 @@
+ 
+ 
+   void D3D11ImmediateContext::SynchronizeCsThread(uint64_t SequenceNumber) {
++    n195::Span probeSync(n195::Sync,SequenceNumber,100);
+     D3D10DeviceLock lock = LockContext();
+     if (m_shadow.pending && SequenceNumber >= m_shadow.first) {
+       ++m_shadow.sync;
+@@ -955,6 +961,7 @@
+           uint64_t                          SequenceNumber,
+           D3D11_MAP                         MapType,
+           UINT                              MapFlags) {
++    n195::Span probeResource(n195::Resource,MapType,200);
+     // Determine access type to wait for based on map mode
+     DxvkAccess access = MapType == D3D11_MAP_READ
+       ? DxvkAccess::Write
+@@ -1005,6 +1012,7 @@
+ 
+ 
+   void D3D11ImmediateContext::EmitCsChunk(DxvkCsChunkRef&& chunk) {
++    n195::Span probeStream(n195::Stream,0,500);
+     // Flush init commands so that the CS thread
+     // can processe them before the first use.
+     m_parent->FlushInitCommands();
+@@ -1166,6 +1174,7 @@
+           GpuFlushType                FlushType,
+           HANDLE                      hEvent,
+           BOOL                        Synchronize) {
++    n195::Span probeFlush(n195::Flush,uint32_t(FlushType),200);
+     bool synchronizeSubmission = Synchronize && m_parent->Is11on12Device();
+ 
+     if (synchronizeSubmission)
+@@ -1253,6 +1262,7 @@
+ 
+   void D3D11ImmediateContext::ThrottleDiscard(
+           VkDeviceSize                Size) {
++    n195::Span probeThrottle(n195::Throttle,0,500);
+     m_discardMemoryCounter += Size;
+ 
+     if (m_discardMemoryCounter - m_discardMemoryOnFlush >= D3D11Initializer::MaxMemoryPerSubmission)
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include "../util/nvr_fsr.h"
+ #include "d3d11_context_imm.h"
+ #include "d3d11_device.h"
+@@ -256,6 +257,7 @@
+           UINT                      SyncInterval,
+           UINT                      PresentFlags,
+     const DXGI_PRESENT_PARAMETERS*  pPresentParameters) {
++    n195::Span probeGame(n195::Game,m_frameId+1,0);
+     HRESULT hr = S_OK;
+ 
+     if (m_device->getDeviceStatus() != VK_SUCCESS)
+@@ -664,6 +666,7 @@
+ 
+ 
+   void D3D11SwapChain::SyncFrameLatency() {
++    n195::Span probeLatency(n195::Latency,m_frameId,100);
+     // Wait for the sync event so that we respect the maximum frame latency
+     m_frameLatencySignal->wait(m_frameId - GetActualFrameLatency());
+ 
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1,3 +1,4 @@
++#include "../util/timing.h"
+ #include <algorithm>
+ #include <iomanip>
+ #include <sstream>
+@@ -932,6 +933,20 @@
+     const DxvkAllocationInfo&         allocationInfo,
+           DxvkLocalAllocationCache*   allocationCache) {
+     Rc<DxvkResourceAllocation> allocation;
++    const bool observe=n195::active() && (allocationInfo.properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
++    // low 32 bits bytes, then requested flags, type, heap and path.
++    auto record = [&](const Rc<DxvkResourceAllocation>& value, uint64_t path) {
++      if (!observe || !value || !value->m_type) return;
++      auto type=value->m_type;
++      // Omit successful fast-path small BAR cache hits. Keep refills,
++      // non-cached allocations and any delivery from host RAM.
++      if (path==1 && type->properties.heapIndex==2 && createInfo.size<524288) return;
++      n195::point(n195::MemRoute, (createInfo.size&0xffffffffull)
++        | (uint64_t(allocationInfo.properties&255)<<32) | (uint64_t(type->index)<<40)
++        | (uint64_t(type->properties.heapIndex)<<48) | (path<<56));
++    };
++    bool retried=false;
++    n195::Span monitored(n195::BufferSlow,createInfo.size,1000,createInfo.size>=524288);
+ 
+     if (likely(!createInfo.flags)) {
+       VkMemoryRequirements memoryRequirements = { };
+@@ -958,13 +973,17 @@
+           allocation = allocationCache->allocateFromCache(createInfo.size);
+ 
+           if (likely(allocation))
+-            return allocation;
++            { record(allocation,1); return allocation; }
+ 
+           // If the cache is currently empty for the required allocation size,
+           // make sure it's not. This will also initialize the shared caches
+           // for any relevant memory pools as necessary.
+           if (refillAllocationCache(allocationCache, memoryRequirements, allocationInfo.properties))
+-            return allocationCache->allocateFromCache(createInfo.size);
++            {
++              allocation=allocationCache->allocateFromCache(createInfo.size);
++              record(allocation,2);
++              return allocation;
++            }
+         }
+ 
+         // If there is at least one memory type that supports the required
+@@ -974,17 +993,19 @@
+           allocation = allocateMemory(memoryRequirements, allocationInfo);
+ 
+           if (likely(allocation && allocation->m_buffer))
+-            return allocation;
++            { record(allocation,3); return allocation; }
+ 
+           if (!allocation && (allocationInfo.properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+           && !allocationInfo.mode.test(DxvkAllocationMode::NoFallback)) {
+-            DxvkAllocationInfo fallbackInfo = allocationInfo;
++            retried=true;
++        if (observe) n195::point(n195::Attempt,createInfo.size);
++        DxvkAllocationInfo fallbackInfo = allocationInfo;
+             fallbackInfo.properties &= ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 
+             allocation = allocateMemory(memoryRequirements, fallbackInfo);
+ 
+             if (likely(allocation && allocation->m_buffer))
+-              return allocation;
++              { record(allocation,4); return allocation; }
+           }
+ 
+           // If we can't get an allocation for a global buffer, there's no
+@@ -1054,6 +1075,8 @@
+ 
+       if (!allocation && (allocationInfo.properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        && !allocationInfo.mode.test(DxvkAllocationMode::NoFallback)) {
++        retried=true;
++        if (observe) n195::point(n195::Attempt,createInfo.size);
+         DxvkAllocationInfo fallbackInfo = allocationInfo;
+         fallbackInfo.properties &= ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 
+@@ -1099,7 +1122,7 @@
+     if (createInfo.usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+       allocation->m_bufferAddress = getBufferDeviceAddress(buffer);
+ 
+-    return allocation;
++    { record(allocation,retried ? 6 : 5); return allocation; }
+   }
+ 
+ 
+@@ -1329,6 +1352,7 @@
+           DxvkMemoryType&       type,
+           VkDeviceSize          size,
+     const void*                 next) {
++    n195::Span probeDriverAlloc(n195::DriverAlloc,(uint64_t(type.index)<<48) | size,0);
+     auto vk = m_device->vkd();
+ 
+     // If global buffers are enabled for this allocation, pad the allocation size
+@@ -1343,6 +1367,7 @@
+     // If we're exceeding vram budget on a dedicated GPU, fall back to system memory.
+     if (!next && type.heap->enforceBudget && (getMemoryStats(type.heap->index).memoryAllocated + size > type.heap->memoryBudget)) {
+       type.heap->enableEviction = true;
++      if (n195::active()) n195::point(n195::BudgetRefusal,(uint64_t(type.index)<<48)|size);
+       return DxvkDeviceMemory();
+     }
+ 
+@@ -1385,6 +1410,7 @@
+     DxvkDeviceMemory result = { };
+     result.size = size;
+ 
++    n195::Span vkAlloc(n195::VkAllocate,(uint64_t(type.index)<<48)|size);
+     if (vk->vkAllocateMemory(vk->device(), &memoryInfo, nullptr, &result.memory)) {
+       freeEmptyChunksInHeap(*type.heap, VkDeviceSize(-1), high_resolution_clock::time_point());
+ 
+@@ -1615,6 +1641,7 @@
+   void DxvkMemoryAllocator::freeDeviceMemory(
+           DxvkMemoryType&       type,
+           DxvkDeviceMemory      memory) {
++    n195::Span probeDriverFree(n195::DriverFree,(uint64_t(type.index)<<48) | memory.size,0);
+     auto vk = m_device->vkd();
+     vk->vkDestroyBuffer(vk->device(), memory.buffer, nullptr);
+     vk->vkFreeMemory(vk->device(), memory.memory, nullptr);
+@@ -1873,6 +1900,7 @@
+           DxvkLocalAllocationCache*   cache,
+     const VkMemoryRequirements&       requirements,
+           VkMemoryPropertyFlags       properties) {
++    n195::Span probeRefill(n195::Refill,requirements.size,500);
+     // Ensure that all cached allocations report a power-of-two size.
+     // The shared cache implementation currently relies on this.
+     VkDeviceSize allocationSize = (VkDeviceSize(-1) >> bit::lzcnt(requirements.size - 1u)) + 1u;
+--- a/src/util/com/com_object.h
++++ b/src/util/com/com_object.h
+@@ -3,6 +3,10 @@
+ #include <atomic>
+ 
+ #include "com_include.h"
++#include <type_traits>
++#include "../timing.h"
++struct ID3D11Buffer;
++struct ID3D11Texture2D1;
+ 
+ #include "../util_likely.h"
+   
+@@ -64,7 +68,13 @@
+       uint32_t refPrivate = --m_refPrivate;
+       if (unlikely(!refPrivate)) {
+         m_refPrivate += 0x80000000;
+-        delete this;
++        if constexpr (std::is_same_v<Base,ID3D11Buffer> || std::is_same_v<Base,ID3D11Texture2D1>) {
++          n195::Span lifetime(std::is_same_v<Base,ID3D11Buffer>
++            ? n195::DestroyBuffer : n195::DestroyTexture,0,500);
++          delete this;
++        } else {
++          delete this;
++        }
+       }
+     }
+ 

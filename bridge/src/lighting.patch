@@ -1,0 +1,229 @@
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1418,6 +1418,22 @@
+       VkFormat format;
+     };
+     std::vector<NierResolved> m_nierResolved;
++
++    // Specific full-screen filters with no depth or stencil tests. Pin
++    // both resources and learn each destination via a real resolve first.
++    struct NierFilter {
++      Rc<DxvkImageView> input, output;
++      uint64_t inVersion = 0u, outVersion = 0u;
++      uint32_t lastFrame = 0u;
++      bool pending = false, direct = false;
++    };
++    NierFilter m_filter[3];
++    int m_lightMode = -1;
++    unsigned m_lightDraws = 0, m_lightDirect = 0, m_lightSaved = 0, m_lightMismatch = 0;
++    std::string m_lightSwitch;
++    bool drawNierFilter(const VkDrawIndirectCommand* draw);
++    bool resolveNierFilter(const Rc<DxvkImage>& dstImage, const Rc<DxvkImage>& srcImage,
++      const VkImageResolve& region);
+     int m_nierMode = -1;
+     unsigned m_nierFrame = 0, m_nierAttempts = 0, m_nierHits = 0, m_nierCopies = 0, m_nierCancelled = 0;
+ #ifdef NIER_RESOLVE_LAB
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -31,6 +31,14 @@
+         m_nierMode = mode == "queue" ? 3 : mode == "copy" ? 2 : mode == "reuse" ? 1 : 0;
+         nierTrackQueue.store(m_nierMode == 3, std::memory_order_relaxed);
+         Logger::info(str::format("NieR resolve mode ", m_nierMode));
++        if (m_nierMode == 3) {
++          auto filters = env::getEnvVar("NIER_FILTERS");
++          if (filters == "2" || filters == "1" || filters == "0") {
++            m_lightMode = filters[0] - '0';
++            m_lightSwitch = env::getEnvVar("NIER_FILTER_SWITCH");
++            Logger::info(str::format("NieR filters enabled=", m_lightMode));
++          }
++        }
+ #ifdef NIER_RESOLVE_LAB
+         m_nierSwitch = env::getEnvVar("NIER_RESOLVE_SWITCH");
+ #endif
+@@ -128,6 +136,25 @@
+       if (m_nierAttempts && (m_nierFrame % 120u == 0u || !m_nierFrame))
+         Logger::info(str::format("NieR resolve stats frame=", m_nierFrame, " mode=", m_nierMode,
+           " requests=", m_nierAttempts, " reused=", m_nierHits, " copied=", m_nierCopies, " cancelled=",m_nierCancelled));
++      if (m_lightMode >= 0) {
++        if (m_lightDraws && !(m_nierFrame % 120u))
++          Logger::info(str::format("NieR filter frame=", m_nierFrame, " mode=",m_lightMode,
++            " draws=", m_lightDraws, " direct=", m_lightDirect, " saved=", m_lightSaved,
++            " mismatches=", m_lightMismatch));
++        for (auto& f : m_filter)
++          if (f.input && (f.pending || m_nierFrame - f.lastFrame > 1u))
++            f = {};
++        m_lightDraws = m_lightDirect = m_lightSaved = 0;
++#ifdef NIER_RESOLVE_LAB
++        if (!m_lightSwitch.empty() && !(m_nierFrame % 16u)) {
++          int value = -1;
++          if ((std::ifstream(m_lightSwitch) >> value) && value >= 0 && value <= 2 && value != m_lightMode) {
++            m_lightMode = value;
++            Logger::info(str::format("NieR filter switch ", value, " frame=",m_nierFrame));
++          }
++        }
++#endif
++      }
+       m_nierResolved.clear();
+       m_nierAttempts = m_nierHits = m_nierCopies = m_nierCancelled = 0u;
+       m_nierFrame++;
+@@ -870,10 +897,137 @@
+   void DxvkContext::draw(
+           uint32_t          count,
+     const VkDrawIndirectCommand* draws) {
++    if (m_lightMode >= 0 && count == 1u && draws[0].vertexCount == 4u
++     && draws[0].instanceCount == 1u && drawNierFilter(draws))
++      return;
+     drawGeneric<false>(count, draws);
+   }
+   
+   
++  bool DxvkContext::drawNierFilter(const VkDrawIndirectCommand* draw) {
++    const auto& rt = m_state.om.renderTargets;
++    const auto& gp = m_state.gp;
++    const auto& view = rt.color[0].view;
++    if (!view || !view->isMultisampled())
++      return false;
++    bool mask = view->info().format == VK_FORMAT_R8_UNORM;
++    if (mask) {
++      // The single-channel pass binds depth but neither tests nor writes it.
++      auto& ds = m_state.dyn.depthStencilState;
++      if (!rt.depth.view || ds.depthTest() || ds.stencilTest()
++       || m_state.dyn.depthBounds != DxvkDepthBounds{0.0f, 1.0f})
++        return false;
++    } else if (rt.depth.view || view->info().format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
++      return false;
++    }
++    if (gp.shaders.gs || gp.shaders.tcs || gp.shaders.tes
++     || !gp.shaders.fs || !gp.shaders.vs
++     || gp.state.ms.enableAlphaToCoverage() || (gp.state.ms.sampleMask() & 255u) != 255u
++     || gp.state.omBlend[0].blendEnable() || gp.state.omBlend[0].colorWriteMask() != 15u
++     || gp.state.om.enableLogicOp() || gp.state.om.feedbackLoop())
++      return false;
++    for (uint32_t i = 1u; i < MaxNumRenderTargets; i++)
++      if (rt.color[i].view)
++        return false;
++
++    const auto& info = view->image()->info();
++    const auto& vp = m_state.vp.viewports[0];
++    const auto& sc = m_state.vp.scissorRects[0];
++    if (info.extent.width != 2560u || info.extent.height != 1440u
++     || info.numLayers != 1u || info.mipLevels != 1u || info.shared
++     || info.format != view->info().format || info.sampleCount != VK_SAMPLE_COUNT_8_BIT
++     || m_state.vp.viewportCount != 1u || vp.x != 0.0f || vp.y != 1440.0f
++     || vp.width != 2560.0f || vp.height != -1440.0f || sc.offset.x || sc.offset.y
++     || sc.extent.width < 2560u || sc.extent.height < 1440u)
++      return false;
++    auto fs = gp.shaders.fs->debugName();
++    if (gp.shaders.vs->debugName() != "vs.9c40d9a945f78f7c3d92a16b8eaae732")
++      return false;
++    unsigned slot;
++    if (!mask && fs == "fs.cc978fbf36f16b64471196791b30e836") slot = 0u;
++    else if (!mask && fs == "fs.08fcc5766574337bef8b1dfabe0bf083") slot = 1u;
++    else if (mask && fs == "fs.59db27c4a64244b629f909a07379853e") slot = 2u;
++    else return false;
++    m_lightDraws++;
++    if (m_lightMode < (mask ? 2 : 1))
++      return false;
++    auto& f = m_filter[slot];
++    if (f.pending || f.input != view || !f.output
++     || f.inVersion != view->image()->nierVersion()
++     || f.outVersion != f.output->image()->nierVersion())
++      f = {};
++
++    f.pending = true;
++    f.lastFrame = m_nierFrame;
++    f.input = view;
++    f.direct = m_lightMode && f.output;
++    if (f.direct) {
++      // The two HDR filters may discard. Load their previous resolved
++      // colors instead of clearing the attachment.
++      DxvkRenderTargets restore = rt;
++      DxvkRenderTargets single;
++      single.color[0].view = f.output;
++      this->bindRenderTargets(std::move(single), 0u);
++      this->drawGeneric<false>(1u, draw);
++      this->spillRenderPass(true);
++      this->bindRenderTargets(std::move(restore), 0u);
++      f.outVersion = f.output->image()->nierVersion();
++      m_lightDirect++;
++    } else {
++      this->drawGeneric<false>(1u, draw);
++    }
++    f.inVersion = f.input->image()->nierVersion();
++    return true;
++  }
++
++
++  bool DxvkContext::resolveNierFilter(const Rc<DxvkImage>& dstImage, const Rc<DxvkImage>& srcImage,
++      const VkImageResolve& region) {
++    for (auto& f : m_filter) {
++      if (!f.pending || !f.input || f.input->image() != srcImage.ptr())
++        continue;
++      f.pending = false;
++      if (f.inVersion != srcImage->nierVersion()) {
++        m_lightMismatch += f.direct;
++        f = {};
++        return false;
++      }
++      if (f.direct && f.output && f.outVersion == f.output->image()->nierVersion()) {
++        if (f.output->image() == dstImage.ptr()) {
++          m_lightSaved++;
++          return true;
++        }
++        // Unexpected new destination. Preserve the current result and
++        // relearn on the next real resolve.
++        m_lightMismatch++;
++        Rc<DxvkImage> result = f.output->image();
++        this->copyImage(dstImage, region.dstSubresource, region.dstOffset,
++          result, region.dstSubresource, region.dstOffset, region.extent);
++        f = {};
++        return true;
++      }
++      if (f.direct) {
++        m_lightMismatch++;
++        f = {};
++        return false;
++      }
++      if (!(dstImage->info().usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
++       || !(dstImage->info().usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
++       || !(dstImage->info().usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
++        f = {};
++        return false;
++      }
++      this->resolveImageRp(dstImage, srcImage, region, dstImage->info().format,
++        VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_NONE, true);
++      f.output = dstImage->createView(f.input->info());
++      f.inVersion = srcImage->nierVersion();
++      f.outVersion = dstImage->nierVersion();
++      return true;
++    }
++    return false;
++  }
++
++
+   void DxvkContext::drawIndirect(
+           VkDeviceSize      offset,
+           uint32_t          count,
+@@ -1904,7 +2058,8 @@
+           && info.format == format && info.extent == region.extent;
+       };
+       bool cache = m_nierMode >= 0 && format != VK_FORMAT_UNDEFINED
+-        && (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R32_SFLOAT)
++        && (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R32_SFLOAT
++         || (m_lightMode >= 2 && format == VK_FORMAT_R8_UNORM))
+         && aspects == VK_IMAGE_ASPECT_COLOR_BIT && mode == VK_RESOLVE_MODE_AVERAGE_BIT
+         && !stencilMode && srcImage->info().sampleCount > VK_SAMPLE_COUNT_1_BIT
+         && dstImage->info().sampleCount == VK_SAMPLE_COUNT_1_BIT
+@@ -1921,6 +2076,12 @@
+           " source=", srcImage->nierVersion(), " dest=", dstImage->nierVersion(),
+           " usage=", dstImage->info().usage, " before=",m_nierResolved.size()));
+ #endif
++      if (m_lightMode > 0 && cache && (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R8_UNORM)
++       && this->resolveNierFilter(dstImage, srcImage, region))
++        return;
++
++      if (format == VK_FORMAT_R8_UNORM)
++        cache = false;
+       Rc<DxvkImage> equivalent;
+       if (cache && m_nierMode) {
+         for (const auto& saved : m_nierResolved) {
