@@ -27,7 +27,7 @@ public:
     // Require headroom on every eligible unmapped local heap.
     template<typename Memory, typename Properties>
     static bool hasSpace(const Memory& info, const Properties& props,
-                         uint32_t localFlag, uint32_t device, uint32_t host) {
+                         uint32_t localFlag, uint32_t device, uint32_t host, uint64_t extra=0) {
         bool local=false;
         for(uint32_t i=0;i<props.memoryTypeCount;i++) {
             const auto& type=props.memoryTypes[i];
@@ -37,9 +37,27 @@ public:
             if(!(h.heapFlags&localFlag))return false;
             local=true;
             const auto safety=768ull<<20;
-            if(h.memoryBudget<safety+limit || h.memoryAllocated>h.memoryBudget-safety)return false;
+            if(h.memoryBudget<safety+limit || extra>h.memoryBudget-safety-limit ||
+               h.memoryAllocated>h.memoryBudget-safety)return false;
         }
         return local;
+    }
+
+    // An auxiliary stream can follow a position stream of the same
+    // vertex count. Length is admission evidence only. Reuse still requires
+    // identical binding, descriptor guard and a full byte comparison.
+    static constexpr uint32_t companionParent(uint32_t size) {
+        return size>=(1u<<20) && size<=(32u<<20) && size%16==0 && size%28 &&
+               size/16*28<=(32u<<20) ? size/16*28 : 0u;
+    }
+
+    bool hasParent(Key key) {
+        key[0]=companionParent(key[0]);
+        if (!key[0])return false;
+        std::lock_guard lock(mutex);
+        for (auto& e:entries)
+            if (e.key==key && e.data.bytes)return true;
+        return false;
     }
 
     // Only keep one version for a size and layout. Two resources with

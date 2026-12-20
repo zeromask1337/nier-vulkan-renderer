@@ -240,6 +240,10 @@ class Graph {
     }
 public:
     Image color,depth,motion,reactive,output;
+    VkImageView priorLuma(unsigned p) const {return currentLuma[1-p].view;}
+    uint32_t writeIndex() const {return parity;}
+    Float2 priorJitter() const {return previous;}
+    bool hasPrevious() const {return started;}
     Graph(const Api& api,Size input,Size target,VkFormat format=VK_FORMAT_R16G16B16A16_SFLOAT,
           VkImageView external=VK_NULL_HANDLE)
         :a(api),render(input),display(target),seq(input.x?phases(input,target):0),destination(external) {
@@ -300,7 +304,17 @@ public:
             a.CmdBindPipeline(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipeline);
             a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.layout,0,1,&p.sets[parity],0,nullptr);
             a.CmdDispatch(c,groups[j].x,groups[j].y,1);
-            a.barrier(c);
+            // Within FSR only compute shaders access the internal resources.
+            // Retain full dependencies at entry, transfer and handoff boundaries.
+            if (j+1==std::size(stages)) {
+                a.barrier(c);
+            } else {
+                VkMemoryBarrier dependency{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                dependency.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+                dependency.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+                a.CmdPipelineBarrier(c,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&dependency,0,nullptr,0,nullptr);
+            }
             if(timing)a.CmdWriteTimestamp(c,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timing,first++);
         }
         previous=params.jitter;

@@ -1,0 +1,64 @@
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -116,21 +116,30 @@
+       static const bool pool=env::getEnvVar("NIER_STREAMING")!="0" &&
+         env::getEnvVar("NIER_GEOMETRY_CACHE")=="1";
+       const bool isIndex = desc.BindFlags==D3D11_BIND_INDEX_BUFFER;
+-      const bool big = pool && track && !desc.MiscFlags && pInitialData->pSysMem &&
++      BufferPool::Key key{desc.ByteWidth,desc.BindFlags,desc.StructureByteStride};
++      const bool eligible = pool && track && !desc.MiscFlags && pInitialData->pSysMem &&
+         (isIndex || desc.BindFlags==D3D11_BIND_VERTEX_BUFFER) && !desc.StructureByteStride &&
+-        desc.ByteWidth>=(1u<<20) && desc.ByteWidth<=(32u<<20) &&
+-        !(desc.ByteWidth % (isIndex ? 2u : 28u));
+-      BufferPool::Key key{desc.ByteWidth,desc.BindFlags,desc.StructureByteStride};
++        desc.ByteWidth>=(1u<<20) && desc.ByteWidth<=(32u<<20);
++      static const bool companions=env::getEnvVar("NIER_COMPANIONS")=="1";
++      const bool opaque=eligible && !isIndex && companions && m_nierBuffers.hasParent(key);
++      const bool big = eligible && (opaque || !(desc.ByteWidth % (isIndex ? 2u : 28u)));
+       BufferPool::Value cached{};
+       bool store=false;
+       if (big) {
+         if (BufferPool::hasSpace(m_dxvkAdapter->getMemoryHeapInfo(),
+             m_dxvkAdapter->memoryProperties(),VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+-          cached = m_nierBuffers.find(key,pInitialData->pSysMem);
++            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
++            companions ? companionBudget : 0)) {
++          if (opaque) {
++            auto hit = m_nierCompanions.find(key,pInitialData->pSysMem);
++            cached = {std::move(hit.bytes),std::move(hit.buffer)};
++          } else {
++            cached = m_nierBuffers.find(key,pInitialData->pSysMem);
++          }
+           store = !cached.buffer;
+         } else {
+           m_nierBuffers.clear();
++          m_nierCompanions.clear();
+         }
+       }
+       const Com<D3D11Buffer> buffer = new D3D11Buffer(this, &desc, nullptr, cached.buffer);
+@@ -157,8 +166,10 @@
+           if (store || cached.buffer) {
+             if (!cached.bytes)
+               cached.bytes=nier::snapshot(pInitialData->pSysMem,desc.ByteWidth);
+-            buffer->mesh=nier::Mesh::attach(cached.bytes,isIndex);
+-            if (store && buffer->mesh)
++            if (!opaque) buffer->mesh=nier::Mesh::attach(cached.bytes,isIndex);
++            if (store && opaque)
++              m_nierCompanions.put(key,{std::move(cached.bytes),buffer->GetBuffer()});
++            if (store && !opaque && buffer->mesh)
+               m_nierBuffers.put(key,{std::move(cached.bytes),buffer->GetBuffer()});
+           } else {
+             buffer->mesh = nier::Mesh::capture(pInitialData->pSysMem, desc.ByteWidth,
+--- a/src/d3d11/d3d11_device.h
++++ b/src/d3d11/d3d11_device.h
+@@ -509,6 +509,9 @@
+ 
+     using BufferPool = nier::BufferPool<Rc<DxvkBuffer>>;
+     BufferPool                     m_nierBuffers;
++    // Keep the 160 MiB primary pool independent of the smaller vertex streams.
++    static constexpr uint64_t companionBudget = 80ull << 20;
++    nier::BufferPool<Rc<DxvkBuffer>,companionBudget,24> m_nierCompanions;
+     D3D11Initializer*               m_initializer = nullptr;
+     D3D10Device*                    m_d3d10Device = nullptr;
+ 

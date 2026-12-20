@@ -63,17 +63,20 @@ class Motion {
     VkDescriptorPool pool{};
     Program program;
     const Size size;
+    const Graph& owner;
+    struct Push { Reproject matrix; float prior[4]; };
+    static_assert(sizeof(Push)==112);
     void init(Graph& graph) {
         distance.init(a,size,VK_FORMAT_R32_SFLOAT);
         objects.init(a,{size.x/2,size.y/2},VK_FORMAT_R8G8B8A8_UNORM);
         program.a=&a;
-        VkImageView views[]={distance.view,graph.depth.view,graph.motion.view,graph.reactive.view,objects.view};
+        VkImageView views[]={distance.view,graph.depth.view,graph.motion.view,graph.reactive.view,objects.view,graph.color.view,graph.priorLuma(0)};
         VkDescriptorSetLayoutBinding bindings[std::size(views)]{};
-        for(uint32_t j=0;j<std::size(views);++j)bindings[j]={j,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+        for(uint32_t j=0;j<std::size(views);++j)bindings[j]={j,j<5?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
         VkDescriptorSetLayoutCreateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         di.bindingCount=std::size(bindings);di.pBindings=bindings;
         check(a.CreateDescriptorSetLayout(a.d,&di,nullptr,&program.setLayout),"Motion descriptors");
-        VkPushConstantRange constants{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Reproject)};
+        VkPushConstantRange constants{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Push)};
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         li.setLayoutCount=1;li.pSetLayouts=&program.setLayout;
         li.pushConstantRangeCount=1;li.pPushConstantRanges=&constants;
@@ -86,31 +89,35 @@ class Motion {
         ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=program.module;ci.stage.pName="main";
         ci.layout=program.layout;
         check(a.CreateComputePipelines(a.d,VK_NULL_HANDLE,1,&ci,nullptr,&program.pipeline),"Motion pipeline");
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,std::size(views)};
+        VkDescriptorPoolSize ps[]={{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,10},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,4}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets=1;pi.poolSizeCount=1;pi.pPoolSizes=&ps;
+        pi.maxSets=2;pi.poolSizeCount=2;pi.pPoolSizes=ps;
         check(a.CreateDescriptorPool(a.d,&pi,nullptr,&pool),"Motion pool");
         VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        alloc.descriptorPool=pool;alloc.descriptorSetCount=1;alloc.pSetLayouts=&program.setLayout;
+        VkDescriptorSetLayout layouts[]={program.setLayout,program.setLayout};
+        alloc.descriptorPool=pool;alloc.descriptorSetCount=2;alloc.pSetLayouts=layouts;
         check(a.AllocateDescriptorSets(a.d,&alloc,program.sets),"Motion descriptor allocation");
-        for(uint32_t j=0;j<std::size(views);++j) {
+        for(unsigned parity=0;parity<2;++parity)for(uint32_t j=0;j<std::size(views);++j) {
+            views[6]=graph.priorLuma(parity);
             VkDescriptorImageInfo image{VK_NULL_HANDLE,views[j],VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet=program.sets[0];w.dstBinding=j;w.descriptorCount=1;
-            w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;w.pImageInfo=&image;
+            w.dstSet=program.sets[parity];w.dstBinding=j;w.descriptorCount=1;
+            w.descriptorType=bindings[j].descriptorType;w.pImageInfo=&image;
             a.UpdateDescriptorSets(a.d,1,&w,0,nullptr);
         }
     }
 public:
     Image distance,objects;
-    Motion(const Api& api,Graph& graph):a(api),size(graph.color.size) {
+    Motion(const Api& api,Graph& graph):a(api),size(graph.color.size),owner(graph) {
         try{init(graph);}catch(...){if(pool)a.DestroyDescriptorPool(a.d,pool,nullptr);throw;}
     }
     ~Motion(){if(pool)a.DestroyDescriptorPool(a.d,pool,nullptr);}
     void run(VkCommandBuffer c,const Reproject& p) {
         a.CmdBindPipeline(c,VK_PIPELINE_BIND_POINT_COMPUTE,program.pipeline);
-        a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,program.layout,0,1,program.sets,0,nullptr);
-        a.CmdPushConstants(c,program.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,program.layout,0,1,&program.sets[owner.writeIndex()],0,nullptr);
+        Float2 uv=owner.priorJitter();
+        Push pc{p,{uv.x,uv.y,owner.hasPrevious()?1.f:0.f,0}};
+        a.CmdPushConstants(c,program.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pc),&pc);
         a.CmdDispatch(c,(size.x+7)/8,(size.y+7)/8,1);
     }
 };

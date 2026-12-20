@@ -245,6 +245,10 @@ void DxvkContext::temporalDraw(bool indexed) {
             }else{
                 auto list=beginExternalRendering();
                 auto matrix=transform(t.camera,t.previous,input,t.params);
+                static const float gain = env::getEnvVar("NIER_FSR_REACTIVE")=="1" ? .8f : 0.f;
+                if (gain && !t.reconstructed)
+                    Logger::info("NVR FSR: motion-gated reactive mask active");
+                matrix.ray[3]=gain;
                 list->track(t.gpu);
                 t.gpu->run(list,src,t.linear,t.params,matrix);
                 t.source=dst;t.ran=true;t.last=m_nierFrame;

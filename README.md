@@ -1,18 +1,23 @@
-# NieR Vulkan Renderer 2.1.1 for Proton
-
-The window filter keeps the game from minimizing when you press the left Super key. Your desktop still handles workspace shortcuts. Set `NIER_KEEP_WINDOW=0` to restore the game's left-Super behavior. This switch has no effect on the FPS limit or on normal focus changes.
-
-The original 2.1 instructions below still apply. The verified profile uses FSR Balanced at 1504×848 input with fullscreen 2560×1440 output, AA off, 16× filtering, V-Sync off, and CAS off. The graphics menu should report Custom.
-
-## Overview
+# NieR Vulkan Renderer 2.2 preview for Proton
 
 This experimental renderer targets the regular 64-bit Steam build of NieR:Automata. It uses a modified DXVK bridge and two Vulkan layers on Linux. It can render the 3D scene at native resolution or reconstruct it to 2560×1440 with AMD FidelityFX Super Resolution 3.1.4. The FSR path renders the gameplay HUD at display resolution. There is no frame generation.
 
 **Tested target** — Steam app 524220, build 26534214, Proton 11.0-3, GTX 980 Ti 6 GB, NVIDIA 580.196.11, 2560×1440 desktop. The device-specific passes are gated to this GPU and driver combination. Keep your original launcher available. A different card, driver, game binary or output size needs new compatibility testing. This is a Proton build. The bundled bridge depends on Linux Vulkan layers.
 
+## Preview changes
+
+This package is optional. It includes the left Super fix from 2.1.1. Set `NIER_KEEP_WINDOW=0` for the older minimize behavior. Only the game window receives this change. Steam, desktop bindings and saves stay separate.
+
+- To try the experimental anti-trailing filter, add `NIER_FSR_REACTIVE=1` before the path in the Balanced example. This weakens FSR history where camera motion and a local luminance discrepancy coincide. It does not change cloth physics. It can trade trails for a noisier edge. The default is off.
+- Six intermediate FSR compute dependencies now use compute-only stage masks. Imports, history clears and output handoff retain full synchronization.
+- The experimental `NIER_COMPANIONS=1` also requires `NIER_GEOMETRY_CACHE=1`. It can retain up to another 80 MiB of payload each in host and device storage. It reduces repeat uploads but showed no reliable frame-time improvement. Leave it off for play.
+- To return to your previous renderer, restore its complete Steam launch line. No installer is needed to remove this version. Optional GPU tests run with `bash tests/gpu.sh` on a supported Vulkan system.
+
+The benchmark numbers below describe earlier 2.1 tests. They do not predict performance on another PC or guarantee a 120 FPS minimum.
+
 ## Install alongside your existing setup
 
-1. Extract the entire player ZIP into a new directory outside the game and Proton folders. The top-level directory inside the ZIP is `nier-vulkan-2.1.1`. The examples assume you extracted it under `$HOME/.local/share`.
+1. Extract the entire player ZIP into a new directory outside the game and Proton folders. The top-level directory inside the ZIP is `nier-vulkan-2.2-preview`. The examples assume you extracted it under `$HOME/.local/share`.
 2. Run `sha256sum --check SHA256SUMS` from the extracted directory. Run `./bridge/setup-highfps.sh` for the separate [AutomataHighFPS timing dependency](https://github.com/Kajcsi/AutomataHighFPS/tree/00415427bbb2bb8e4267c4c597374ac6e5a3e3e9). It downloads two files from the pinned upstream revision, checks SHA-256 and caches them locally. Neither file ships in this ZIP.
 3. Save your existing Steam launch options. Run `./run.sh` with no arguments to print the correct quoted absolute path. Replace the old Steam line with one of the following options, using the path you just printed. **Use one launcher at a time.** Local `dxgi.dll`, `d3d11.dll` or `dinput8.dll` overrides cause the launcher to hand control back to your existing setup.
 4. Set Proton 11.0-3 and use fullscreen. Under Settings → Screen start with High, set V-Sync off, then apply the resolution and anti-aliasing for the chosen profile. Let the game save its own graphics preferences. Restart after changing profiles.
@@ -20,7 +25,7 @@ This experimental renderer targets the regular 64-bit Steam build of NieR:Automa
 ### FSR Balanced for the 120 FPS target
 
 ```sh
-NIER_FSR=balanced NIER_FOG=compact NIER_GEOMETRY_CACHE=1 "/absolute/path/to/nier-vulkan-2.1.1/run.sh" %command%
+NIER_FSR=balanced NIER_FOG=compact NIER_GEOMETRY_CACHE=1 "/absolute/path/to/nier-vulkan-2.2-preview/run.sh" %command%
 ```
 
 Set the in-game resolution to **1504×848** and Anti-Aliasing to **Off**. The bridge adds the selected internal size to the game's menu and keeps the fullscreen output at 2560×1440. Seeing the lower value in the menu is expected. With MSAA disabled the game displays **Custom**. Our runs kept 16× texture filtering, blur on, shadows High, effects High, ambient occlusion on, global illumination High and FidelityFX CAS off.

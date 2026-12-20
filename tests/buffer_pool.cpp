@@ -33,6 +33,31 @@ static void checkPool() {
   assert(!space());
   d.heaps[1]={1,100,0};
   assert(!space());
+  // A length ratio admits a probe, never a cache hit on its own.
+  static_assert(Pool::companionParent(17765088)==31088904);
+  static_assert(Pool::companionParent(6895248)==12066684);
+  static_assert(!Pool::companionParent(0));
+  static_assert(!Pool::companionParent(17765089));
+  static_assert(!Pool::companionParent(32u<<20));
+  static_assert(!Pool::companionParent(16u*7u*12345u));
+  assert(!Pool::hasSpace(d,props,1,1,2,~uint64_t(0)));
+  {
+    using Primary=BufferPool<Buffer,4u<<20,2>;
+    using Secondary=BufferPool<Buffer,2u<<20,1>;
+    Primary parent;Secondary companion;
+    std::vector<uint8_t> v(2u<<20,13);
+    const uint32_t n=1u<<20,base=Primary::companionParent(n);
+    assert(base>n && !parent.hasParent({n,1,0}));
+    parent.put({base,1,0},{snapshot(v.data(),base),std::make_shared<unsigned>(7)});
+    assert(parent.hasParent({n,1,0}) && !parent.hasParent({n,2,0}) && !parent.hasParent({n,1,1}));
+    companion.put({n,1,0},{snapshot(v.data(),n),std::make_shared<unsigned>(8)});
+    assert(*companion.find({n,1,0},v.data()).buffer==8);
+    v[n-1]++;
+    assert(!companion.find({n,1,0},v.data()).buffer);
+    companion.clear();
+    v[n-1]--;
+    assert(*parent.find({base,1,0},v.data()).buffer==7);
+  }
   Pool pool;
   std::array<unsigned char,144> src{};
   auto data=snapshot(src.data(),56);

@@ -50,6 +50,7 @@ patch --batch -p1 < "$base/src/scene.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/temporal.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/streaming.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/window.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/companion.patch"
 cp "$base/src/nier_window.h" src/dxgi/
 mkdir -p src/dxvk/temporal
 cp "$base"/../temporal/{graph,motion,api}.hpp "$base"/../temporal/generated/fsr_*.hpp src/dxvk/temporal/
@@ -60,6 +61,14 @@ cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
 cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,views}.h src/d3d11/
 # EXTRA_SOURCES marks the injection point for diagnostic-only files.
+if [[ ${NVR_LAB:-} = lean ]]; then
+    cp "$base/../lab/n195/lean.h" src/util/timing.h
+    patch --batch --fuzz=0 -p1 < "$base/../lab/lean.patch"
+elif [[ ${NVR_LAB:-} = sequence ]]; then
+    cp "$base/../lab/n195/lean.h" src/util/timing.h
+    cp "$base/../lab/sequence.hpp" src/dxvk/
+    python3 -B "$base/../lab/sequence.py" src/dxvk/temporal.hpp
+fi
 if [[ -n ${BUILD_DIR:-} ]]; then
     # Stage from verified upstream inputs on every invocation. Reuse object
     # files by retaining timestamps of equal sources. No recursive deletion.
