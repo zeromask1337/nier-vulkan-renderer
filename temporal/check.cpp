@@ -1,5 +1,5 @@
 // Standalone synthetic input, GPU time and history reset tests. No game required.
-#include "motion.hpp"
+#include "input_views.hpp"
 #include "test_device.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -40,7 +40,21 @@ void cameraTest(Device& vk) {
         vkCmdCopyImageToBuffer(cmd,src.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,read.b.handle,1,&copy);
         src.transition(cmd,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
     };
-    for(unsigned t=0;t<6;t++) {
+    // Each three-frame sequence starts with a reset. Alternate between
+    // external and copied inputs and two distinct pairs of sampled views.
+    Image source[2],distance[2];
+    std::unique_ptr<InputViews> direct[2];
+    for(unsigned k=0;k<2;++k) {
+        source[k].init(api,input,fmt,1,false);
+        distance[k].init(api,input,VK_FORMAT_R32_SFLOAT,1,false);
+        direct[k]=std::make_unique<InputViews>(api,g,motion,source[k].view,distance[k].view);
+    }
+    std::vector<uint32_t> reference;
+    const auto words=count*2+display.x*display.y;
+    for(unsigned iter=0;iter<18;iter++) {
+        unsigned t=iter%6;
+        bool external=iter>=6 && (iter<12 || (iter&1));
+        auto pair=(iter+iter/6)&1;
         c[30]=t<3?1.f:-1.f;
         c[26]=c[30]*1.00001f;
         c[3]=11;c[7]=-3;c[11]=33;
@@ -56,17 +70,33 @@ void cameraTest(Device& vk) {
         if(validCamera(invalid))throw std::runtime_error("Singular camera accepted");
         const auto matrix=transform(c,old,input,p);
         vk.begin();g.begin(cmd);
-        if(!t) {
+        if(!iter) {
             for(auto* s:{&motion.distance,&motion.objects,&hdr})
                 s->transition(cmd,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL);
             motion.objects.clear(cmd);
         }
         VkClearColorValue z{{(eye-.1f)/9999.9f,0,0,0}},rgb{{.3f,.6f,.2f,1}};
-        motion.distance.clear(cmd,z);
-        g.color.clear(cmd,rgb);
-        api.barrier(cmd);
-        motion.run(cmd,matrix);
-        g.run(cmd,p);
+        // Vary the inputs so stale descriptors and unpopulated bindings fail.
+        rgb.float32[0]+=.0625f*t;
+        if(external) {
+            const auto rd=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            const auto general=VK_IMAGE_LAYOUT_GENERAL;
+            auto& views=*direct[pair];
+            for(auto* s:{&source[pair],&distance[pair]})
+                s->transition(cmd,VK_IMAGE_LAYOUT_UNDEFINED,general);
+            source[pair].clear(cmd,rgb);
+            distance[pair].clear(cmd,z);
+            for(auto* s:{&source[pair],&distance[pair]})s->transition(cmd,general,rd);
+            motion.run(cmd,matrix,views.motion);
+            g.run(cmd,p,VK_NULL_HANDLE,0,&views.graph);
+            for(auto* s:{&source[pair],&distance[pair]})s->transition(cmd,rd,general);
+        } else {
+            motion.distance.clear(cmd,z);
+            g.color.clear(cmd,rgb);
+            api.barrier(cmd);
+            motion.run(cmd,matrix);
+            g.run(cmd,p);
+        }
         get(g.depth,0);get(g.motion,count*4);get(hdr,count*8);
         vk.finish();
         auto* depth=static_cast<float*>(read.ptr);
@@ -78,11 +108,16 @@ void cameraTest(Device& vk) {
                  std::abs(float(f.x)-dx)<.00005f && std::abs(float(f.y)-dy)<.00005f))
                 throw std::runtime_error("Depth, jitter removal or flow mismatch");
         }
+        auto* data=static_cast<uint32_t*>(read.ptr);
+        if(iter<6)reference.insert(reference.end(),data,data+words);
+        else if(std::memcmp(data,reference.data()+t*words,words*sizeof(uint32_t)))
+            throw std::runtime_error("Sampled vs copied inputs changed depth, motion, or HDR");
         auto* packed=reinterpret_cast<uint32_t*>(flow+count);
         for(size_t i=0;i<display.x*display.y;i++)
             if(!(packed[i]&2047u) || !(packed[i]>>22) || !((packed[i]>>11)&2047u))
                 throw std::runtime_error("Unwritten external HDR sample");
     }
+    std::puts("PASS sampled and copied HDR, depth and motion bit-identical across reset, replacement and fallback");
     std::puts("PASS GPU camera reprojection, translated view, signed Z, reset, jitter and direct HDR output");
 }
 void run(Device& vk, Size render, Size display,unsigned batches,const char* path) {

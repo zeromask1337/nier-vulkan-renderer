@@ -293,7 +293,7 @@
    void DxvkContext::drawGeneric(
            uint32_t                  count,
      const T*                        draws) {
-+    if (unlikely(m_temporal)) temporalDraw(Indexed);
++    if (unlikely(m_nierShadow)) temporalDraw(Indexed);
      if (unlikely(m_distanceClear && m_state.om.renderTargets.color[0].view && m_distanceDepth))
        beginDistance();
      if (this->commitGraphicsState<Indexed, false>()) {

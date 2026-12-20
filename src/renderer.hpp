@@ -139,7 +139,7 @@ public:
     }
 };
 
-struct Batch { VkPipeline original{}, native{}; Stream stream=Stream::other; bool small=false; };
+struct Batch { VkPipeline original{}, native{}; Stream stream=Stream::other; bool small=false; VkExtent2D grid{}; };
 struct Counters {
     std::atomic<uint64_t> particlePrograms{}, particleBinds{}, particleFailures{};
     std::atomic<uint64_t> built{}, failed{}, passes{}, switches{};

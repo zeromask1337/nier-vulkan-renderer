@@ -6,7 +6,7 @@ if (( $# == 0 )); then
     printf '"%s/run.sh" %%command%%\n' "$base"
     exit 0
 fi
-for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_KEEP_WINDOW NIER_FSR_REACTIVE NIER_COMPANIONS NIER_FSR_BATCH NIER_FSR_FOG; do
+for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_ATTENUATION NIER_FSR_MENU NIER_FSR_DIRECT NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_KEEP_WINDOW NIER_FSR_REACTIVE NIER_COMPANIONS NIER_FSR_BATCH NIER_FSR_FOG; do
     case "${!option-1}" in
         0|1) ;;
         *) echo "$option accepts 0 or 1" >&2; exit 2 ;;
@@ -14,13 +14,13 @@ for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_LIGHTING NIER_FSR_DEPT
 done
 case "${NIER_FSR:-off}" in
     off) ;;
-    quality|balanced|performance)
+    native-aa|quality|balanced|performance|ultra-performance)
         if [[ ${NIER_VK_RENDERER:-scene} != scene || ${NIER_FILTERS:-2} != 2 ]]; then
             echo "FSR needs the scene renderer with the default filters." >&2
             exit 2
         fi
         ;;
-    *) echo "NIER_FSR accepts off, quality, balanced or performance" >&2; exit 2 ;;
+    *) echo "NIER_FSR accepts off, native-aa, quality, balanced, performance or ultra-performance" >&2; exit 2 ;;
 esac
 case "${NIER_CONTOUR:-0}" in
     0|1) ;;

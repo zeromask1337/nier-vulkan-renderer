@@ -1,0 +1,50 @@
+#version 460
+// Each tile holds one of the 65536 binary comparison patterns of a 4x4 filter.
+// A positive test must agree for all inner taps whenever the raw comparison results agree.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2DShadow atlas;
+layout(binding=1,std430) buffer Results {
+    uint shortcut;
+    uint broken;
+    uint firstPattern;
+    uint firstU;
+    uint firstV;
+};
+layout(push_constant) uniform Params {
+    uint grid;
+    uint row;
+    float pitch;
+    uint offsetMode;
+};
+void main() {
+    uint bits=gl_GlobalInvocationID.x;
+    uvec2 sub=gl_GlobalInvocationID.yz+uvec2(0,row);
+    vec2 uv=vec2(sub)/float(grid);
+    vec2 p=(vec2(bits&255u,bits>>8u)*8.0+vec2(3.5)+uv)/2048.0;
+    // The full grid covers phase values and half-step ties. Optional passes
+    // displace them by one ULP in opposite directions on each axis.
+    if(offsetMode!=0) {
+        ivec2 delta=ivec2((offsetMode&1u)!=0u?1:-1,(offsetMode&2u)!=0u?1:-1);
+        p=intBitsToFloat(floatBitsToInt(p)+delta);
+    }
+    #define TAP(X,Y) textureLod(atlas,vec3(fma(vec2(X,Y),vec2(pitch/2048.0),p),0.5),0.0)
+    #define TEXELS(X,Y) textureGather(atlas,fma(vec2(X,Y),vec2(pitch/2048.0),p),0.5)
+    vec4 lo=TEXELS(-1.5,-1.5)+TEXELS(1.5,-1.5);
+    vec4 hi=TEXELS(-1.5, 1.5)+TEXELS(1.5, 1.5);
+    float n=dot(lo+hi,vec4(0.0625));
+    if(n!=0.0 && n!=1.0)return;
+    vec4 corners=vec4(n);
+    atomicAdd(shortcut,1u);
+    vec4 a=vec4(TAP(0.5,0.5),TAP(-0.5,-0.5),TAP(-0.5,0.5),TAP(0.5,-0.5));
+    vec4 b=vec4(TAP(-1.5,0.5),TAP(1.5,-0.5),TAP(-0.5,1.5),TAP(0.5,-1.5));
+    vec4 c=vec4(TAP(1.5,0.5),TAP(-1.5,-0.5),TAP(0.5,1.5),TAP(-0.5,-1.5));
+    vec4 d=vec4(TAP(1.5,1.5),TAP(-1.5,-1.5),TAP(-1.5,1.5),TAP(1.5,-1.5));
+    if(any(notEqual(corners,d)) || any(notEqual(corners,a)) || any(notEqual(corners,b)) ||
+       any(notEqual(corners,c)) || TAP(0,0)!=corners.x) {
+        if(atomicAdd(broken,1u)==0u) {
+            firstPattern=bits;
+            firstU=sub.x;
+            firstV=sub.y;
+        }
+    }
+}

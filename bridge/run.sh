@@ -45,7 +45,14 @@ export NIER_KEEP_WINDOW="${NIER_KEEP_WINDOW:-1}"
 tmp=$(mktemp -d "$base/.run.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 cp --reflink=auto -p -- "$exe" "$tmp/NieRAutomata.exe"
-ln -s -- "$game/data" "$game/steam_api64.dll" "$tmp/"
+unset NVR_SCREEN_MENU NVR_MENU_FILE
+if [[ ${NIER_SCENE:-0} == 1 && ${NIER_FILTERS:-2} == 2 && ${NIER_FSR_MENU:-1} == 1 &&
+      $mode != control ]]; then
+    python3 -IB "$base/menu.py" "$tmp/NieRAutomata.exe" "$game"
+    export NVR_SCREEN_MENU=1 NVR_MENU_FILE="Z:$base/../fsr-mode.txt"
+fi
+[[ -d "$tmp/data" ]] || ln -s -- "$game/data" "$tmp/"
+ln -s -- "$game/steam_api64.dll" "$tmp/"
 cp -- "$base/bin/"{d3d11,dxgi}.dll "$tmp/"
 args[index]="$tmp/NieRAutomata.exe"
 case "${NIER_FPS:-unlimited}" in

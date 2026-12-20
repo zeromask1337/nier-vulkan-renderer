@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_NVR_reference",
+    "type": "GLOBAL",
+    "library_path": "./seed.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Replay-only coverage verification"
+  }
+}

@@ -84,6 +84,7 @@ class Motion {
         VkDescriptorSet heap{};
         int slot=-1;
         bool matched=false;
+        VkExtent2D matchedGrid{};
     };
     VkDevice device;
     Dispatch api;
@@ -109,14 +110,20 @@ public:
     std::unordered_map<VkCommandBuffer,VkViewport> viewports;
     unsigned ready[4]{};
     unsigned phase=0;
+    VkExtent2D fogGrid{};
+    bool onGrid(const VkViewport& vp,VkExtent2D g) const {
+        return vp.width==float(g.width) && vp.height==-float(g.height);
+    }
     void recording(VkCommandBuffer cmd) noexcept {
         reset(cmd);
         if(compactFog)update([&]{viewports.erase(cmd);});
     }
     void viewport(VkCommandBuffer cmd,unsigned n,const VkViewport* v) noexcept {
         if(compactFog)update([&]{
-            if(n!=1 || !v || v->x!=0 || v->y!=float(inputs.renderHeight) ||
-               v->width!=float(inputs.renderWidth) || v->height!=-float(inputs.renderHeight)
+            if(n!=1 || !v || v->x!=0 || v->y!=-v->height ||
+               !(v->width>=1 && v->width<=2560 && v->y>=1 && v->y<=1440) ||
+               v->width!=float(uint32_t(v->width)) || v->y!=float(uint32_t(v->y)) ||
+               !inputs.grid(uint32_t(v->width),uint32_t(v->y))
                || v->minDepth!=0 || v->maxDepth!=1) viewports.erase(cmd);
             else viewports[cmd]=*v;
         });
@@ -279,7 +286,7 @@ public:
                 if(first==0 && n)c.heap=sets[0];
                 const bool grade=c.alternate.pass==ScreenPass::contour;
                 if((filterPass(c.alternate.pass) || grade) && first<=1 && n>1-first)
-                    c.matched=inputs.take(sets[1-first],grade);
+                    c.matched=inputs.take(sets[1-first],grade,&c.matchedGrid);
             }
         });
     }
@@ -325,14 +332,15 @@ public:
                 return;
             }
             if(pass==ScreenPass::composite){
-                if(phase==3 && viewports.count(cmd)) {
+                if(phase==3 && viewports.count(cmd) && onGrid(viewports.at(cmd),fogGrid)) {
                     result={c.original,c.alternate.replacement,Stream::other};
                     ++compactDraws;
                 }
                 phase=0;
                 return;
             }
-            if(fog && !c.matched){++invalidViews;return;}
+            if(fog && (!c.matched || (inputs.menu && compactFog &&
+                (!viewports.count(cmd) || !onGrid(viewports.at(cmd),c.matchedGrid))))){++invalidViews;return;}
             auto& misses=fog?filterFallback:volume?volumeFallback:shadow?shadowFallback:fallback;
             if(!c.original || c.slot<0 || heap==descriptors.end()) { ++misses;return; }
             // Volume integration samples through the original three slots.
@@ -344,10 +352,15 @@ public:
             }
             if(pass==ScreenPass::projectors)++projectorDraws;
             ++(fog?filterDraws:volume?volumeDraws:shadow?shadowDraws:draws);
-            if (volume) phase=0;
+            if (volume) {
+                phase=0;
+                fogGrid={};
+                if(auto vp=viewports.find(cmd);vp!=viewports.end())
+                    fogGrid={uint32_t(vp->second.width),uint32_t(vp->second.y)};
+            }
             if ((volume||fog) && compactFog && c.alternate.compact && viewports.count(cmd) &&
-                phase==unit(pass) && ready[0] && ready[1] && ready[2] && ready[3]) {
-                result={c.original,c.alternate.compact,Stream::other,true};
+                onGrid(viewports.at(cmd),fogGrid) && phase==unit(pass) && ready[0] && ready[1] && ready[2] && ready[3]) {
+                result={c.original,c.alternate.compact,Stream::other,true,fogGrid};
                 ++phase;
                 ++compactPasses;
                 return;

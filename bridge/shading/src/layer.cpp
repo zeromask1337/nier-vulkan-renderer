@@ -19,6 +19,7 @@
 #include "reach.hpp"
 #include "pairing.hpp"
 #include "../../src/nier_device.h"
+#include "../../../temporal/modes.hpp"
 
 namespace {
 using nier::Kind;

@@ -81,7 +81,29 @@ int main(){
     inputs.view(cv,v);assert(pair());
     // HUD and scene grids coexist in temporal mode. A mixed pair can
     // otherwise satisfy the format tests but address the wrong depth.
-    constexpr unsigned grids[][2]={{1712,960},{1504,848},{1280,720}};
+    constexpr unsigned grids[][2]={{1712,960},{1504,848},{1280,720},{848,480}};
+    // A user can return to native, change presets or cancel a preview.
+    // Two individually supported grids are never sufficient for a pair.
+    for(auto& a:dxvk::nvr_fsr::presets)for(auto& b:dxvk::nvr_fsr::presets) {
+        inputs=BilateralInputs{};
+        inputs.menu=true;
+        auto rgb=ci,zimage=depth;
+        rgb.extent={a.size.w,a.size.h,1};
+        zimage.extent={b.size.w,b.size.h,1};
+        inputs.image(c,rgb);inputs.view(cv,v);
+        inputs.image(z,zimage);inputs.view(zv,dv);
+        inputs.write(2,w,0);
+        VkExtent2D chosen{2560,1440};
+        assert(inputs.take(set,false,&chosen)==(&a==&b));
+        if(&a==&b)assert(chosen.width==a.size.w && chosen.height==a.size.h);
+        else assert(!chosen.width && !chosen.height);
+        assert(!inputs.take(set,false,&chosen) && !chosen.width && !chosen.height);
+        inputs.freeImage(c);
+        inputs.freeImage(z);
+        inputs.image(c,ci);inputs.view(cv,v);
+        inputs.image(z,depth);inputs.view(zv,dv);
+        assert(pair());
+    }
     for (auto& grid:grids) {
         for(unsigned size=0;size<4;++size) {
             inputs=BilateralInputs{};

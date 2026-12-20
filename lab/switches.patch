@@ -1,0 +1,62 @@
+--- a/src/motion.hpp
++++ b/src/motion.hpp
+@@ -4,7 +4,21 @@
+ #include "bilateral.hpp"
+ #include <unordered_set>
+ 
++#include <sys/mman.h>
++#include <fcntl.h>
++#include <unistd.h>
+ namespace nvr {
++inline unsigned switches(){
++    static const unsigned* header=[]()->const unsigned*{
++        auto name=getenv("NVR_FLAGS");
++        if(!name)return nullptr;
++        int fd=open(name,O_RDONLY|O_CLOEXEC);
++        if(fd<0)return nullptr;
++        auto raw=mmap(nullptr,4096,PROT_READ,MAP_SHARED,fd,0);close(fd);
++        return raw==MAP_FAILED?nullptr:static_cast<const unsigned*>(raw);
++    }();
++    return header?__atomic_load_n(header+1,__ATOMIC_ACQUIRE):0u;
++}
+ // Screen-space shaders are selected by two complete SPIR-V fingerprints.
+ // Each row has distinct attachment and sample requirements. In particular,
+ // the single-sample cascade shader never handles the AA edge repair draw.
+@@ -332,6 +346,7 @@
+                 phase=0;
+                 return;
+             }
++            if(fog && !inputs.native() && !phase && !(switches()&512u))return;
+             if(fog && !c.matched){++invalidViews;return;}
+             auto& misses=fog?filterFallback:volume?volumeFallback:shadow?shadowFallback:fallback;
+             if(!c.original || c.slot<0 || heap==descriptors.end()) { ++misses;return; }
+@@ -345,7 +360,7 @@
+             if(pass==ScreenPass::projectors)++projectorDraws;
+             ++(fog?filterDraws:volume?volumeDraws:shadow?shadowDraws:draws);
+             if (volume) phase=0;
+-            if ((volume||fog) && compactFog && c.alternate.compact && viewports.count(cmd) &&
++            if ((!volume || (switches()&4096u)) && (volume||fog) && compactFog && c.alternate.compact && viewports.count(cmd) &&
+                 phase==unit(pass) && ready[0] && ready[1] && ready[2] && ready[3]) {
+                 result={c.original,c.alternate.compact,Stream::other,true};
+                 ++phase;
+--- a/src/layer.cpp
++++ b/src/layer.cpp
+@@ -412,8 +412,7 @@
+                     v->motion->inputs.supported=true;
+                 if(v->motion && v->motion->inputs.supported){
+                     const auto grid=dxvk::nvr_fsr::mode;
+-                    const bool allowFog=!grid || dxvk::nvr_fsr::enabled("NIER_FSR_FOG");
+-                    if(grid && allowFog){
++                    if(grid){
+                         v->motion->inputs.renderWidth=grid.w;
+                         v->motion->inputs.renderHeight=grid.h;
+                     }
+@@ -422,7 +421,7 @@
+                     const char* filters=std::getenv("NIER_FILTERS");
+                     v->motion->halfFog=!grid && fog && !std::strcmp(fog,"half") &&
+                         scene && !std::strcmp(scene,"1") && filters && !std::strcmp(filters,"2");
+-                    v->motion->compactFog=allowFog && fog && !std::strcmp(fog,"compact") &&
++                    v->motion->compactFog=fog && !std::strcmp(fog,"compact") &&
+                         v->CmdSetViewportWithCount && scene && !std::strcmp(scene,"1") &&
+                         filters && !std::strcmp(filters,"2");
+                     const char* edge=std::getenv("NIER_CONTOUR");

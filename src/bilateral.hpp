@@ -1,4 +1,5 @@
 #pragma once
+#include "../temporal/modes.hpp"
 #include <unordered_map>
 #include <vulkan/vulkan.h>
 
@@ -11,28 +12,33 @@ namespace nvr {
 class BilateralInputs {
     static constexpr VkFormat color=VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     static constexpr VkFormat depth=VK_FORMAT_R32_SFLOAT;
-    struct Source { VkFormat format; bool native; VkImage image; };
+    struct Source { VkFormat format; bool native; VkImage image; VkExtent2D extent; };
     std::unordered_map<VkImage,Source> images;
     std::unordered_map<VkImageView,Source> views;
     struct Pending {
         VkDescriptorSet set{};
         VkImageView first{},second{};
+        VkExtent2D extent{};
         void retire(VkImageView v) {
             if(v && (v==first || v==second))*this={};
         }
     };
     Pending pending{},scene{};
 public:
-    bool supported=false,contour=false;
+    bool supported=false,contour=false,menu=false;
     uint32_t renderWidth=2560,renderHeight=1440;
     bool native() const { return renderWidth==2560 && renderHeight==1440; }
+    bool grid(uint32_t w,uint32_t h) const {
+        return menu ? ((w==2560 && h==1440) || dxvk::nvr_fsr::listed(w,h,true,{}))
+                    : w==renderWidth && h==renderHeight;
+    }
     void image(VkImage handle,const VkImageCreateInfo& p){
         bool full=p.extent.width==2560 && p.extent.height==1440;
-        bool sceneGrid=p.extent.width==renderWidth && p.extent.height==renderHeight;
+        bool sceneGrid=grid(p.extent.width,p.extent.height);
         if(!handle || p.imageType!=VK_IMAGE_TYPE_2D || (!sceneGrid && !(contour && full)) || p.extent.depth!=1 || p.samples!=VK_SAMPLE_COUNT_1_BIT ||
            p.mipLevels!=1 || p.arrayLayers!=1 || !(p.usage&VK_IMAGE_USAGE_SAMPLED_BIT) ||
            (p.format!=color && p.format!=depth)) return;
-        images[handle]={p.format,full,handle};
+        images[handle]={p.format,full,handle,{p.extent.width,p.extent.height}};
     }
     void view(VkImageView handle,const VkImageViewCreateInfo& p){
         auto it=images.find(p.image);
@@ -84,15 +90,18 @@ public:
             auto av=views.find(a.pImageInfo->imageView);
             auto bv=views.find(b.pImageInfo->imageView);
             if(av==views.end() || bv==views.end() || av->second.format!=color || bv->second.format!=depth ||
-               av->second.native!=native() || bv->second.native!=native()) continue;
+               av->second.extent.width!=bv->second.extent.width ||
+               av->second.extent.height!=bv->second.extent.height ||
+               !grid(av->second.extent.width,av->second.extent.height)) continue;
             for(uint32_t j=i+2;j<n;j++)
                 if(data[j].dstSet==a.dstSet && data[j].dstBinding<2)return;
-            pending={a.dstSet,av->first,bv->first};
+            pending={a.dstSet,av->first,bv->first,av->second.extent};
             return;
         }
     }
-    bool take(VkDescriptorSet s,bool grade=false){
+    bool take(VkDescriptorSet s,bool grade=false,VkExtent2D* extent=nullptr){
         bool matches=s && s==(grade?scene.set:pending.set);
+        if(extent)*extent=matches && !grade ? pending.extent : VkExtent2D{};
         pending={};scene={};
         return matches;
     }

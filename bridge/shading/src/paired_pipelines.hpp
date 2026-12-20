@@ -88,7 +88,19 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                     m->codeSize%4 || !s.pName || std::strcmp(s.pName,"main") ||
                     (p->flags & (VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_DERIVATIVE_BIT)))
                     return unsupported();
-                if (allowed && nier::reach::filter(v,2)) ++attenuations;
+                // DXVK also sets sampleShadingEnable on ordinary 1x pipelines.
+                // Exclude incomplete pipeline libraries and any alpha coverage.
+                // This gate is independent of the MSAA shading rewrite above.
+                auto ms=p->pMultisampleState;
+                static const bool reachOne=dxvk::nvr_fsr::available &&
+                    dxvk::nvr_fsr::enabled("NIER_FSR_ATTENUATION");
+                bool single=reachOne && ms && p->stageCount==2 &&
+                    ms->rasterizationSamples==VK_SAMPLE_COUNT_1_BIT &&
+                    !ms->alphaToCoverageEnable && !ms->alphaToOneEnable;
+                if ((allowed || single) && nier::reach::filter(v,2)) {
+                    if(!attenuations.fetch_add(1) && single)
+                        std::fprintf(stderr,"NVR single-sample light attenuation active.\n");
+                }
                 auto mod=*m;
                 mod.codeSize=v.size()*sizeof(uint32_t);
                 mod.pCode=v.data();

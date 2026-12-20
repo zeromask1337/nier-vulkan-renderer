@@ -11,6 +11,7 @@
 #include "renderer.hpp"
 #include "motion.hpp"
 #include "coverage.hpp"
+#include "distortion.hpp"
 #include "../bridge/src/nier_device.h"
 
 namespace {
@@ -51,6 +52,7 @@ struct Device {
     std::unique_ptr<Renderer> backend;
     std::unique_ptr<Motion> motion;
     std::atomic_uint64_t frames{},coverageBuilt{},coverageFallback{};
+    std::atomic_uint64_t distortionBuilt{},distortionFallback{};
 #ifdef NVR_LAB
     std::string control;
     FILE* timings{};
@@ -59,6 +61,8 @@ struct Device {
     void report() const {
         fprintf(stderr,"NVR coverage programs=%" PRIu64 " fallback=%" PRIu64 "\n",
             coverageBuilt.load(),coverageFallback.load());
+        fprintf(stderr,"NVR UI distortion programs=%" PRIu64 " fallback=%" PRIu64 "\n",
+            distortionBuilt.load(),distortionFallback.load());
         if(motion)fprintf(stderr,"NVR shadow filter programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 "\n",
             motion->shadowBuilt.load(),motion->shadowDraws.load(),motion->shadowFallback.load());
         if(motion)fprintf(stderr,"NVR volume programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 " projected_shadow_draws=%" PRIu64 "\n",
@@ -106,7 +110,10 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         const VkGraphicsPipelineCreateInfo* info,const VkAllocationCallbacks* alloc,VkPipeline* out) {
     auto* v=lookup(d);
     if(n==1 && v->backend && info && out) {
-        const auto code=shadowCoverage(*info);
+        auto code=shadowCoverage(*info);
+        std::vector<uint32_t> modified;
+        const bool ui=code.empty() && distortion::prepare(*info,modified);
+        if(ui)code=modified;
         if(!code.empty()) {
             auto stages=std::array{info->pStages[0],info->pStages[1]};
             auto fragment=*static_cast<const VkShaderModuleCreateInfo*>(stages[1].pNext);
@@ -119,12 +126,12 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
             auto status=v->CreateGraphicsPipelines(d,cache,1,&next,alloc,&pipeline);
             if(status==VK_SUCCESS) {
                 *out=pipeline;
-                ++v->coverageBuilt;
+                ++(ui?v->distortionBuilt:v->coverageBuilt);
                 return VK_SUCCESS;
             }
             if(pipeline) v->DestroyPipeline(d,pipeline,alloc);
             if(status==VK_ERROR_DEVICE_LOST) return status;
-            ++v->coverageFallback;
+            ++(ui?v->distortionFallback:v->coverageFallback);
         }
     }
     auto result=v->CreateGraphicsPipelines(d,cache,n,info,alloc,out);
@@ -254,16 +261,16 @@ void VKAPI_CALL CmdDraw(VkCommandBuffer cmd,uint32_t count,uint32_t instances,ui
     if(v->motion && count==4 && instances==1 && !first && !base)b=v->motion->select(cmd);
     if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.native);
     if(b.small){
-        const auto& grid=v->motion->inputs;
-        const float h=0.5f*grid.renderHeight;
-        VkViewport vp{0,h,0.5f*grid.renderWidth,-h,0,1};
+        const auto& grid=b.grid;
+        const float h=0.5f*grid.height;
+        VkViewport vp{0,h,0.5f*grid.width,-h,0,1};
         v->CmdSetViewportWithCount(cmd,1,&vp);
     }
     v->CmdDraw(cmd,count,instances,first,base);
     if(b.small) {
-        const auto& grid=v->motion->inputs;
-        const float h=float(grid.renderHeight);
-        VkViewport full{0,h,float(grid.renderWidth),-h,0,1};
+        const auto& grid=b.grid;
+        const float h=float(grid.height);
+        VkViewport full{0,h,float(grid.width),-h,0,1};
         v->CmdSetViewportWithCount(cmd,1,&full);
     }
     if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.original);
@@ -413,6 +420,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
                 if(v->motion && v->motion->inputs.supported){
                     const auto grid=dxvk::nvr_fsr::mode;
                     const bool allowFog=!grid || dxvk::nvr_fsr::enabled("NIER_FSR_FOG");
+                    v->motion->inputs.menu=allowFog && dxvk::nvr_fsr::menu;
                     if(grid && allowFog){
                         v->motion->inputs.renderWidth=grid.w;
                         v->motion->inputs.renderHeight=grid.h;

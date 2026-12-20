@@ -1,0 +1,21 @@
+--- a/temporal/graph.hpp
++++ b/temporal/graph.hpp
+@@ -300,7 +300,17 @@
+             a.CmdBindPipeline(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipeline);
+             a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.layout,0,1,&p.sets[parity],0,nullptr);
+             a.CmdDispatch(c,groups[j].x,groups[j].y,1);
+-            a.barrier(c);
++            // Within FSR only compute shaders access the internal resources.
++            // Retain full dependencies at entry, transfer and handoff boundaries.
++            if (j+1==std::size(stages)) {
++                a.barrier(c);
++            } else {
++                VkMemoryBarrier dependency{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
++                dependency.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
++                dependency.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
++                a.CmdPipelineBarrier(c,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&dependency,0,nullptr,0,nullptr);
++            }
+             if(timing)a.CmdWriteTimestamp(c,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timing,first++);
+         }
+         previous=params.jitter;

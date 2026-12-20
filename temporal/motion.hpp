@@ -59,6 +59,7 @@ inline Reproject transform(const Camera& cur,const Camera& old,Size render,
 }
 
 class Motion {
+    friend class InputViews;
     const Api& a;
     VkDescriptorPool pool{};
     Program program;
@@ -72,7 +73,7 @@ class Motion {
         program.a=&a;
         VkImageView views[]={distance.view,graph.depth.view,graph.motion.view,graph.reactive.view,objects.view,graph.color.view,graph.priorLuma(0)};
         VkDescriptorSetLayoutBinding bindings[std::size(views)]{};
-        for(uint32_t j=0;j<std::size(views);++j)bindings[j]={j,j<5?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+        for(uint32_t j=0;j<std::size(views);++j)bindings[j]={j,(j>0 && j<5)?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
         VkDescriptorSetLayoutCreateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         di.bindingCount=std::size(bindings);di.pBindings=bindings;
         check(a.CreateDescriptorSetLayout(a.d,&di,nullptr,&program.setLayout),"Motion descriptors");
@@ -89,7 +90,7 @@ class Motion {
         ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=program.module;ci.stage.pName="main";
         ci.layout=program.layout;
         check(a.CreateComputePipelines(a.d,VK_NULL_HANDLE,1,&ci,nullptr,&program.pipeline),"Motion pipeline");
-        VkDescriptorPoolSize ps[]={{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,10},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,4}};
+        VkDescriptorPoolSize ps[]={{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,8},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,6}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets=2;pi.poolSizeCount=2;pi.pPoolSizes=ps;
         check(a.CreateDescriptorPool(a.d,&pi,nullptr,&pool),"Motion pool");
@@ -112,9 +113,9 @@ public:
         try{init(graph);}catch(...){if(pool)a.DestroyDescriptorPool(a.d,pool,nullptr);throw;}
     }
     ~Motion(){if(pool)a.DestroyDescriptorPool(a.d,pool,nullptr);}
-    void run(VkCommandBuffer c,const Reproject& p) {
+    void run(VkCommandBuffer c,const Reproject& p,const VkDescriptorSet* sets=nullptr) {
         a.CmdBindPipeline(c,VK_PIPELINE_BIND_POINT_COMPUTE,program.pipeline);
-        a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,program.layout,0,1,&program.sets[owner.writeIndex()],0,nullptr);
+        a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,program.layout,0,1,(sets?sets:program.sets)+owner.writeIndex(),0,nullptr);
         Float2 uv=owner.priorJitter();
         Push pc{p,{uv.x,uv.y,owner.hasPrevious()?1.f:0.f,0}};
         a.CmdPushConstants(c,program.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pc),&pc);

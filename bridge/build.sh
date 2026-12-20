@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Build the modified open-source DXVK pair from pinned upstream archives.
 set -euo pipefail
+# Cooperate with the lab's exclusive frame-timing lock. The launcher
+# never takes this lock. Set NVR_BENCH_LOCK for a separate test workspace.
+if [[ -n ${NVR_BENCH_LOCK:-} || -n ${XDG_RUNTIME_DIR:-} ]]; then
+    exec 7>>"${NVR_BENCH_LOCK:-$XDG_RUNTIME_DIR/nvr-benchmark.lock}"
+    flock -s 7
+fi
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 out=${1:-"$base/rebuilt"}
 mkdir -p "$out"
@@ -51,9 +57,12 @@ patch --batch --fuzz=0 -p1 < "$base/src/temporal.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/streaming.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/window.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/companion.patch"
+patch --batch --no-backup-if-mismatch --fuzz=0 -p1 < "$base/src/menu.patch"
+as --64 -o "$work/screen.o" "$base/src/screen.s"
+ld -T "$base/src/screen.ld" -o "$out/screen.bin" "$work/screen.o"
 cp "$base/src/nier_window.h" src/dxgi/
 mkdir -p src/dxvk/temporal
-cp "$base"/../temporal/{graph,motion,api}.hpp "$base"/../temporal/generated/fsr_*.hpp src/dxvk/temporal/
+cp "$base"/../temporal/{graph,motion,api,input_views,interface}.hpp "$base"/../temporal/generated/fsr_*.hpp src/dxvk/temporal/
 cp "$base"/../temporal/bridge.hpp src/dxvk/temporal.hpp
 cp "$base"/../temporal/modes.hpp src/util/nvr_fsr.h
 cp "$base"/src/nier_{device,vertex}.h src/dxvk/
@@ -61,7 +70,12 @@ cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
 cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,views}.h src/d3d11/
 # EXTRA_SOURCES marks the injection point for diagnostic-only files.
-if [[ ${NVR_LAB:-} = lean ]]; then
+if [[ ${NVR_LAB:-} = screen ]]; then
+    cp "$base/../lab/n195/lean.h" src/util/timing.h
+    sed -i '1i#include "../util/timing.h"' src/d3d11/d3d11_context.cpp src/dxvk/temporal.hpp
+    sed -i 's/nvr_fsr::scene(info, nvr_fsr::seed)/nvr_fsr::scene(info, nvr_fsr::seed \&\& !(n195::bits()\&1))/' src/d3d11/d3d11_context.cpp
+    sed -i 's/return nvr_fsr::sampleInputs;/return bool(n195::bits()\&8);/' src/dxvk/temporal.hpp
+elif [[ ${NVR_LAB:-} = lean ]]; then
     cp "$base/../lab/n195/lean.h" src/util/timing.h
     patch --batch --fuzz=0 -p1 < "$base/../lab/lean.patch"
 elif [[ ${NVR_LAB:-} = sequence ]]; then

@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B tests/test_analysis.py
+python3 -B tests/test_menu.py
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 ./build.sh "$temp"
@@ -8,7 +10,7 @@ trap 'rm -rf -- "$temp"' EXIT
 flags=(-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
        -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror
        -Isrc -Ibridge/src -I"$temp" -Ibridge/shading/src)
-for test in modes device vertex bilateral contour palette probes spatial streams mesh buffer_pool renderer; do
+for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh buffer_pool renderer; do
     echo "Testing $test"
     "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
     "$temp/$test"
@@ -23,7 +25,7 @@ cmp "$temp/bridge/nier.json" bridge/shading/build/nier.json
 test "$(./run.sh)" = "\"$PWD/run.sh\" %command%"
 if NIER_VK_RENDERER=invalid ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
 if NIER_FSR=typo ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
-for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_KEEP_WINDOW NIER_FSR_REACTIVE NIER_COMPANIONS NIER_FSR_BATCH NIER_FSR_FOG; do
+for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_ATTENUATION NIER_FSR_DIRECT NIER_FSR_MENU NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_KEEP_WINDOW NIER_FSR_REACTIVE NIER_COMPANIONS NIER_FSR_BATCH NIER_FSR_FOG; do
     if env "$option=typo" ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
 done
 if NIER_FSR=quality NIER_VK_RENDERER=off ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi

@@ -14,4 +14,10 @@ for f in tests/reactive.cpp temporal/check.cpp;do
     "${CXX:-g++}" "${flags[@]}" "$f" -l:libvulkan.so.1 -o "$temp/${name%.cpp}"
 done
 "$temp/reactive"
-"$temp/check" 1504 848 2560 1440 2
+# Include 1:1, an alternate display size, two output sizes sharing
+# the same input and the most aggressive reconstruction ratio.
+for size in "1504 848 2560 1440" "2560 1440 2560 1440" "1280 720 1920 1080" \
+            "1280 720 2560 1440" "848 480 2560 1440" "1136 640 1920 1080"; do
+    read -r w h x y <<<"$size"
+    "$temp/check" "$w" "$h" "$x" "$y" 2
+done

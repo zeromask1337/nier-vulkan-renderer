@@ -64,7 +64,9 @@ struct Program {
 // Stable input/output surfaces allow command buffers from multiple frames in
 // flight without updating descriptors in use. Call begin before writing inputs.
 // Record each frame once. Submit on one queue in the same order as recorded.
+using StageSets=std::array<std::array<VkDescriptorSet,2>,std::size(stages)>;
 class Graph {
+    friend class InputViews;
     const Api& a;
     const Size render,display;
     const uint32_t seq;
@@ -262,7 +264,7 @@ public:
         open=true;
     }
     void run(VkCommandBuffer c,const Parameters& params,VkQueryPool timing=VK_NULL_HANDLE,
-             uint32_t first=0) {
+             uint32_t first=0,const StageSets* sets=nullptr) {
         if(!open)throw std::logic_error("FSR begin is required");
         bool reset=params.reset||!started;
         float znear=params.nearPlane,zfar=params.farPlane;
@@ -302,7 +304,8 @@ public:
         for(size_t j=0;j<std::size(stages);++j) {
             auto& p=programs[j];
             a.CmdBindPipeline(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipeline);
-            a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.layout,0,1,&p.sets[parity],0,nullptr);
+            const auto set=sets && (*sets)[j][parity] ? (*sets)[j][parity] : p.sets[parity];
+            a.CmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_COMPUTE,p.layout,0,1,&set,0,nullptr);
             a.CmdDispatch(c,groups[j].x,groups[j].y,1);
             // Within FSR only compute shaders access the internal resources.
             // Retain full dependencies at entry, transfer and handoff boundaries.
