@@ -6,6 +6,7 @@
 #include <span>
 #include <unordered_map>
 #include "material.hpp"
+#include "particles.hpp"
 #include "shaders.hpp"
 
 namespace nvr {
@@ -34,8 +35,13 @@ inline Target classify(const VkGraphicsPipelineCreateInfo& src) {
        src.pInputAssemblyState->topology!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
        !src.pDepthStencilState || !src.pRasterizationState || !src.pViewportState ||
        !src.pColorBlendState || src.pColorBlendState->attachmentCount!=1 ||
-       !ms || ms->rasterizationSamples!=VK_SAMPLE_COUNT_8_BIT || ms->sampleShadingEnable ||
-       ms->alphaToCoverageEnable || ms->alphaToOneEnable || (ms->pSampleMask && (*ms->pSampleMask&255)!=255))
+       !ms || (ms->rasterizationSamples!=VK_SAMPLE_COUNT_8_BIT &&
+               ms->rasterizationSamples!=VK_SAMPLE_COUNT_4_BIT &&
+               ms->rasterizationSamples!=VK_SAMPLE_COUNT_2_BIT) || ms->sampleShadingEnable ||
+       ms->alphaToCoverageEnable || ms->alphaToOneEnable)
+        return {};
+    const uint32_t allSamples=(1u<<unsigned(ms->rasterizationSamples))-1u;
+    if(ms->pSampleMask && (*ms->pSampleMask & allSamples)!=allSamples)
         return {};
     auto* r=static_cast<const VkPipelineRenderingCreateInfo*>(src.pNext);
     if(!r || r->sType!=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO || r->pNext ||
@@ -85,6 +91,18 @@ class PipelineFactory {
     };
 public:
     PipelineFactory(VkDevice d,Dispatch vk): device(d),api(vk) {}
+    VkPipeline fragment(const VkGraphicsPipelineCreateInfo& model,Words code) {
+        Module pixel(device,api,code);
+        if(!pixel.handle) return {};
+        VkPipelineShaderStageCreateInfo stages[]={model.pStages[0],model.pStages[1]};
+        stages[1].pNext=nullptr;
+        stages[1].module=pixel.handle;
+        VkGraphicsPipelineCreateInfo info=model;
+        info.pStages=stages;
+        VkPipeline result{};
+        if(api.create(device,VK_NULL_HANDLE,1,&info,nullptr,&result)!=VK_SUCCESS)return {};
+        return result;
+    }
     VkPipeline create(Target target,const VkGraphicsPipelineCreateInfo& model) const {
         if(target.stream==Stream::other) return {};
         Module vertex(device,api,programs[unsigned(target.stream)]);
@@ -100,7 +118,6 @@ public:
         stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=fragment.handle;
         VkPipelineInputAssemblyStateCreateInfo triangles=*model.pInputAssemblyState;
         VkPipelineMultisampleStateCreateInfo sampling=*model.pMultisampleState;
-        sampling.rasterizationSamples=VK_SAMPLE_COUNT_8_BIT;
         sampling.sampleShadingEnable=VK_FALSE; sampling.minSampleShading=0;
         VkGraphicsPipelineCreateInfo info{};
         info.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -122,8 +139,9 @@ public:
     }
 };
 
-struct Batch { VkPipeline original{}, native{}; Stream stream=Stream::other; };
+struct Batch { VkPipeline original{}, native{}; Stream stream=Stream::other; bool small=false; };
 struct Counters {
+    std::atomic<uint64_t> particlePrograms{}, particleBinds{}, particleFailures{};
     std::atomic<uint64_t> built{}, failed{}, passes{}, switches{};
     std::atomic<uint64_t> draws[3]{}, indices[3]{};
 };
@@ -141,14 +159,37 @@ class Renderer {
     std::unordered_map<VkCommandBuffer,Batch> scopes;
 public:
     Counters stats;
-    std::atomic<bool> enabled{true};
+    std::atomic<bool> enabled{true}, particles{true};
+#ifdef NVR_LAB
+    std::atomic<bool> pairedSprites{false};
+#endif
     Renderer(VkDevice d,Dispatch vk): device(d),api(vk) {}
     Renderer(const Renderer&)=delete;
     ~Renderer() {
         for(auto& [key,batch]:programsByPipeline) api.destroy(device,batch.native,nullptr);
     }
     void prepare(VkPipeline original,Target target,const VkGraphicsPipelineCreateInfo& model) noexcept {
-        if(!original || target.stream==Stream::other) return;
+        if(!original) return;
+        if(target.stream==Stream::other) {
+            VkPipeline replacement{};
+
+            try {
+                Particles sprite;
+                if(!sprite.prepare(model)) return;
+                auto& program=sprite.model;
+                if(api.create(device,VK_NULL_HANDLE,1,&program,nullptr,&replacement)==VK_SUCCESS &&
+                   replacement) {
+                    std::lock_guard lock(guard);
+                    if(programsByPipeline.emplace(original,Batch{original,replacement,Stream::other}).second) {
+                        ++stats.particlePrograms;
+                        return;
+                    }
+                }
+            } catch(...) {}
+            if(replacement) api.destroy(device,replacement,nullptr);
+            ++stats.particleFailures;
+            return;
+        }
         auto native=PipelineFactory(device,api).create(target,model);
         if(native) {
             try {
@@ -204,8 +245,23 @@ public:
         if(point==VK_PIPELINE_BIND_POINT_GRAPHICS) {
             std::lock_guard lock(guard);
             auto scope=scopes.find(cmd);
-            if(scope!=scopes.end()) {
-                auto p=programsByPipeline.find(original);
+            auto p=programsByPipeline.find(original);
+            if(p!=programsByPipeline.end() && p->second.stream==Stream::other) {
+                if(scope!=scopes.end()) scope->second={};
+                bool active=particles.load(std::memory_order_relaxed);
+#ifdef NVR_LAB
+                if(pairedSprites.load(std::memory_order_relaxed)){
+                    timespec t{};
+                    clock_gettime(CLOCK_MONOTONIC,&t);
+                    fprintf(stderr,"NVR paired particles %lld %d\n",
+                        static_cast<long long>(t.tv_sec)*1000000000+t.tv_nsec,int(active));
+                }
+#endif
+                if(active) {
+                    selected=p->second.native;
+                    ++stats.particleBinds;
+                }
+            } else if(scope!=scopes.end()) {
                 scope->second=(p==programsByPipeline.end()) ? Batch{} : p->second;
                 if(scope->second.native) {
                     selected=scope->second.native;

@@ -1,37 +1,48 @@
-# NieR Vulkan Renderer · depth preview 0.1
+# NieR Vulkan Renderer 2 for Proton
 
-This is an experimental, game-specific Vulkan renderer for the Steam release of NieR:Automata on Linux with Proton. It replaces the opaque geometry portion of the early depth pass at 2560×1440 with 8× MSAA. The rest of the game continues through its own engine, the included DXVK bridge and the previous tiled lighting mod. The renderer is functional. The measured FPS change from its new graphics pipelines is within run-to-run variation.
+This experimental renderer targets the regular 64-bit Steam build of NieR:Automata. It uses a modified DXVK bridge and two Vulkan layers on Linux. It can render the 3D scene at native resolution or reconstruct it to 2560×1440 with AMD FidelityFX Super Resolution 3.1.4. The FSR path renders the gameplay HUD at display resolution. There is no frame generation.
 
-## Try it locally
+**Tested target** — Steam app 524220, build 26534214, Proton 11.0-3, GTX 980 Ti 6 GB, NVIDIA 580.196.11, 2560×1440 desktop. The device-specific passes are gated to this GPU and driver combination. Keep your original launcher available. A different card, driver, game binary or output size needs new compatibility testing. This is a Proton build. The bundled bridge depends on Linux Vulkan layers.
 
-1. Keep the extracted directory intact and writable under your home directory. If your extractor drops Unix permissions, run `chmod +x run.sh build.sh bridge/*.sh bridge/shading/run.sh tests/run.sh` from the directory.
-2. Run `sha256sum --check SHA256SUMS`. Run `./bridge/setup-highfps.sh` once for the separate timing dependency. It fetches the pinned Kajcsi AutomataHighFPS build over HTTPS and verifies both files. The launcher also does this on first use.
-3. Run `./run.sh` with no arguments. Save your current Steam launch options and replace them with the one line it prints. Use a single wrapper. With a home-directory install the line has this form
+## Install alongside your existing setup
 
-```text
-"$HOME/.local/share/nier-vulkan/run.sh" %command%
+1. Extract the entire player ZIP into a new directory outside the game and Proton folders. The top-level directory inside the ZIP is `nier-vulkan-2`. The examples assume you extracted it under `$HOME/.local/share`.
+2. Run `sha256sum --check SHA256SUMS` from the extracted directory. Run `./bridge/setup-highfps.sh` for the separate [AutomataHighFPS timing dependency](https://github.com/Kajcsi/AutomataHighFPS/tree/00415427bbb2bb8e4267c4c597374ac6e5a3e3e9). It downloads two files from the pinned upstream revision, checks SHA-256 and caches them locally. Neither file ships in this ZIP.
+3. Save your existing Steam launch options. Run `./run.sh` with no arguments to print the correct quoted absolute path. Replace the old Steam line with one of the following options, using the path you just printed. **Use one launcher at a time.** Local `dxgi.dll`, `d3d11.dll` or `dinput8.dll` overrides cause the launcher to hand control back to your existing setup.
+4. Set Proton 11.0-3 and use fullscreen. Under Settings → Screen start with High, set V-Sync off, then apply the resolution and anti-aliasing for the chosen profile. Let the game save its own graphics preferences. Restart after changing profiles.
+
+### FSR Balanced for the 120 FPS target
+
+```sh
+NIER_FSR=balanced "/absolute/path/to/nier-vulkan-2/run.sh" %command%
 ```
 
-4. Use Proton 11.0-3, 2560×1440, High, MSAA 8× and V-Sync off. The wrapper leaves your game's graphics preferences alone. The target is unlimited by default. Gameplay timing at sustained 120 FPS has not been validated. Keep a save backup before testing a timing mod.
+Set the in-game resolution to **1504×848** and Anti-Aliasing to **Off**. The bridge adds the selected internal size to the game's menu and keeps the fullscreen output at 2560×1440. Seeing the lower value in the menu is expected. With MSAA disabled the game displays **Custom**. Our runs kept 16× texture filtering, blur on, shadows High, effects High, ambient occlusion on, global illumination High and FidelityFX CAS off.
 
-To disable only the new Vulkan geometry path, prefix the Steam line with `NIER_VK_RENDERER=off `. This uses the bundled tiled bridge unchanged. To remove the whole stack, restore your previous Steam launch options and restart the game. There is no system-wide Vulkan registration or replacement of the game's installed files. The wrapper creates a temporary launch directory inside the bridge and removes it on normal exit.
+| Steam variable | Game resolution | Anti-aliasing | Fullscreen output |
+|---|---:|---|---:|
+| `NIER_FSR=quality` | 1712×960 | Off | 2560×1440 |
+| `NIER_FSR=balanced` | 1504×848 | Off | 2560×1440 |
+| `NIER_FSR=performance` | 1280×720 | Off | 2560×1440 |
 
-## Supported configuration
+The game and selected mode must agree. **A scaled window alone does not confirm FSR.** Add `PROTON_LOG=1` before the Steam line for one diagnostic run. In `$HOME/steam-524220.log`, check for `NVR FSR 3.1.4`, the chosen input size, `to 2560x1440`, and increasing `dispatch` and `presents` counts. The log prints during frame recording, so presents normally trails the dispatch count by one. Remove the logging option after diagnosis. Check the actual fullscreen frequency in the same log.
 
-The initial device guard enables the depth renderer on a GTX 980 Ti with NVIDIA 580.196.11. The tested game is Steam 524220, regular 64-bit executable, build 26534214. The wrapper verifies the executable digest. A different executable or a pre-existing app-local dinput8, dxgi or d3d11 DLL leaves the supplied game command in control. Other drivers, GPUs or game settings may still use the bridge while the new depth pipeline stays inactive. Windows and the Microsoft Store build are untested. This is a private development build for use with your own installed game.
+### Native options
 
-The bridge retains its previous opt-outs, third-party notices and limitations in [bridge/README.md](bridge/README.md). Its HighFPS dependency is separate from the rendering code. No game executable, original game shaders, captured frame or save is included. The four SPIR-V files under `build` are compiled from the GLSL in `shaders`.
+| Profile | Prefix before the quoted launcher | Resolution and AA |
+|---|---|---|
+| Standard NVR 2 | none | 2560×1440, MSAA 8× |
+| Optimized coverage | `NIER_FOG=compact NIER_HDR=direct` | 2560×1440, MSAA 8× |
+| Native single sample | none | 2560×1440, AA Off |
 
-## What runs
+The optimized profile preserves the multisampled depth and coverage tests. It reconstructs distance from the stored depth, runs fog at half width and half height, and uses a single HDR color sample for eligible draws. It can change fine edges, specular highlights and fog. For independent tests use `NIER_DISTANCE=depth` for depth reconstruction or `NIER_FOG=compact` for fog. `NIER_HDR=direct` enables depth reconstruction automatically. The three FSR modes use their own single-sample rendering path. Leave these native overrides unset with FSR.
 
-The explicit Vulkan layer recognizes the four original shader fingerprints and a complete graphics pipeline with a single R32 float target, D24S8 depth/stencil and 8× coverage. It builds independent Vulkan shader modules and pipelines for rigid, instanced and skinned geometry. It consumes the existing descriptor and vertex stream formats, projection constants, draw ranges and dynamic state. It preserves the original arithmetic order for depth equality in later color draws.
+### Disabling and recovery
 
-At each eligible dynamic rendering scope, the recorder selects only recognized graphics pipelines. It tracks command buffers independently and restores the previous pipeline when the scope ends. Unknown materials, alpha-tested cutouts, unsupported configurations and failed alternate compilation keep the caller's original pipeline. The bridge owns resource allocation, barriers, the actual render target attachments, draw order, submission and presentation. This is the first rendering subsystem. It does not replace the game engine.
+Set the game back to 2560×1440 **before** removing the FSR option. Restore your previous Steam launch line to completely bypass this package. Relaunch the game. You can delete the extracted directory after the game exits. There is no installer in the Steam directory. The launcher creates a temporary local copy of the supported executable and links game data for that run. It never writes save files or changes global driver settings. Normal in-game saves and preferences remain under the game's control.
 
-To confirm activation in Proton logs, look for `NVR depth` records after entering gameplay. On the tested setup `programs=3`, `failures=0` and increasing `indexed` counters in the order rigid, instanced, skinned confirm the new path. A startup message alone is insufficient.
+The launcher defaults to unlimited rendering. `NIER_FPS=stock` skips the separate timing plugin and restores game-controlled timing. Disabling only the scene layers with `NIER_VK_RENDERER=off` still leaves the older DXVK bridge. Remove the Steam launcher for a full rollback.
 
-## Results and rebuild
+**Known limits** — The FSR implementation tracks camera movement. Independently animated objects, foliage, particles and transparencies can trail or shimmer. In-game blur remains active when selected. The character motion-blur buffer is unsuitable for complete signed object motion. The renderer does not guarantee frame pacing in every area or correct gameplay speed for every mechanic above 60 FPS. Tests cover a city route and several camera positions, menus and loading. A full story playthrough, every boss, all cutscenes and every camera transition remain unverified.
 
-In alternating, uncapped seven-second windows the previous renderer and this renderer averaged 78.01 and 78.36 FPS at the park gate, then 78.96 and 78.79 FPS in the courtyard. All eight samples of both tested attachments matched in same-frame RenderDoc replays. Only the two Amusement Park views have been tested. There is no claim of whole-game equivalence. The diagnostic that bypasses a depth copy is excluded from this player.
-
-From this directory use `./build.sh` and `./tests/run.sh`. A C++20 compiler, Vulkan headers, OpenSSL 3, glslc, SPIRV-Tools, Python 3 and the sanitizer runtimes are needed for development. The validation archive contains the additional data, methodology and lab tools.
+See [the reconstruction notes](temporal/README.md) for build and integration details. The separate validation archive contains the measured frame logs, replay summaries, report and reproduction commands.

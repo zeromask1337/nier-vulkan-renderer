@@ -1,5 +1,5 @@
 // Explicit, process-local Vulkan layer for NieR:Automata via DXVK on Linux.
-// The optional A/B harness is excluded from the player build.
+// Compile reader and writer variants as one layout choice.
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 #include <atomic>
@@ -14,6 +14,11 @@
 #include <unistd.h>
 #include "rewrite.hpp"
 #include "scan.hpp"
+#include <stdexcept>
+#include "packing.hpp"
+#include "reach.hpp"
+#include "pairing.hpp"
+#include "../../src/nier_device.h"
 
 namespace {
 using nier::Kind;
@@ -40,18 +45,12 @@ bool isGame() {
     return !strcasecmp(exe,"NieRAutomata.exe");
 }
 
-#ifdef NIER_BENCH
-#define EXTRA(X) X(CmdBindPipeline) X(DestroyPipeline) X(QueuePresentKHR) \
-    X(CmdBeginRendering) X(CmdBeginRenderingKHR) X(CmdEndRendering) X(CmdEndRenderingKHR) \
-    X(CmdDrawIndexed) X(CmdDraw)
-#else
-#define EXTRA(X)
-#endif
-#define HOOKS(X) X(CreateShaderModule) X(DestroyShaderModule) X(CreateComputePipelines) X(CreateGraphicsPipelines) X(DestroyDevice) EXTRA(X)
+#define HOOKS(X) X(CreateShaderModule) X(DestroyShaderModule) X(CreateComputePipelines) X(CreateGraphicsPipelines) X(DestroyDevice) X(CmdBindPipeline) X(DestroyPipeline)
 #define DECLARE(name) PFN_vk##name real##name;
 HOOKS(DECLARE)
 #undef DECLARE
 #include "tiles.hpp"
+#include "paired_pipelines.hpp"
 #include "compute.hpp"
 
 // Keep all temporary structures alive until the downstream call returns.
@@ -103,30 +102,15 @@ struct Variant {
     }
 };
 
-#ifdef NIER_BENCH
-#include "../bench/probe.hpp"
-#endif
-
 VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n,
                      const VkGraphicsPipelineCreateInfo *p, const VkAllocationCallbacks *a, VkPipeline *out) {
-    auto pass = [&]{return realCreateGraphicsPipelines(d,c,n,p,a,out);};
+    auto pass = [&]{return buildGraphics(d,c,n,p,a,out,false);};
     if (!active || d!=device || n!=1) return pass();
     Variant alt;
-    Kind kind = alt.prepare(*p);
-#ifdef NIER_BENCH
-    VkResult original = pass();
-    if (original != VK_SUCCESS || kind==Kind::skip) return original;
-    VkPipeline other = VK_NULL_HANDLE;
-    auto result = realCreateGraphicsPipelines(d,c,1,&alt.pipeline,a,&other);
-    if (result == VK_SUCCESS) {
-        std::lock_guard lock(bindLock);
-        alts[*out] = {other,static_cast<int>(kind)};
-        ++changes;
-    } else ++fallbacks;
-    return original;
-#else
+    Kind kind = Kind::skip;
+    try { kind=alt.prepare(*p); } catch(...) { ++fallbacks;return pass(); }
     if (kind==Kind::skip || static_cast<int>(kind)>level) return pass();
-    auto result = realCreateGraphicsPipelines(d,c,1,&alt.pipeline,a,out);
+    auto result = buildGraphics(d,c,1,&alt.pipeline,a,out,true);
     if (result == VK_SUCCESS) {
         if (changes.fetch_add(1)==0)
             fprintf(stderr,"NieR per-pixel shading: first pipeline enabled (%ux).\n",alt.ms.rasterizationSamples);
@@ -137,14 +121,17 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint3
         result == VK_ERROR_OUT_OF_DEVICE_MEMORY) return result;
     ++fallbacks;
     return pass();
-#endif
 }
 
 void VKAPI_CALL DestroyDevice(VkDevice d,const VkAllocationCallbacks *a) {
     if (active && d==device) {
-#ifdef NIER_BENCH
-        teardown(d);
-#endif
+        auto stats=paired.stats();
+        if (tiles) {
+            std::fprintf(stderr,"NVR probe writers %llu readers %llu variants %u attenuation %u fallbacks %u.\n",
+                  (unsigned long long)stats.writes,(unsigned long long)stats.reads,packedPrograms.load(),
+                  attenuations.load(),pairedFallbacks.load());
+            paired.reset([&](VkPipeline p){realDestroyPipeline(d,p,nullptr);});
+        }
         if(shortLoop) {
             fprintf(stderr,"NieR compute changed %u, fallback %u.\n",shortened.load(),rejected.load());
             std::lock_guard lock(computeLock);
@@ -195,9 +182,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu, const VkDeviceCreateInfo 
         HOOKS(GET)
 #undef GET
         fprintf(stderr,"NieR per-pixel shading: active, mode %d.\n",level);
-#ifdef NIER_BENCH
-        setup(gpu,p,*out);
-#endif
+
     }
     return r;
 }

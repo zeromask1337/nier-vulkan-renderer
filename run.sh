@@ -6,12 +6,40 @@ if (( $# == 0 )); then
     printf '"%s/run.sh" %%command%%\n' "$base"
     exit 0
 fi
+case "${NIER_FSR:-off}" in
+    off) ;;
+    quality|balanced|performance)
+        if [[ ${NIER_VK_RENDERER:-scene} != scene || ${NIER_FILTERS:-2} != 2 ]]; then
+            echo "FSR needs the scene renderer with the default filters." >&2
+            exit 2
+        fi
+        ;;
+    *) echo "NIER_FSR accepts off, quality, balanced or performance" >&2; exit 2 ;;
+esac
+case "${NIER_CONTOUR:-0}" in
+    0|1) ;;
+    *) echo "NIER_CONTOUR accepts 0 or 1" >&2; exit 2 ;;
+esac
+case "${NIER_FOG:-full}" in
+    full|half|compact) ;;
+    *) echo "NIER_FOG accepts full, half or compact" >&2; exit 2 ;;
+esac
+case "${NIER_DISTANCE:-color}" in
+    color|depth) ;;
+    *) echo "NIER_DISTANCE accepts color or depth" >&2; exit 2 ;;
+esac
+case "${NIER_HDR:-full}" in
+    full) ;;
+    coverage|direct) export NIER_DISTANCE=depth ;;
+    *) echo "NIER_HDR accepts full, coverage or direct" >&2; exit 2 ;;
+esac
 bridge="$base/bridge/run.sh"
 [[ -x $bridge ]] || { echo "Use a complete NVR installation." >&2; exit 1; }
-case "${NIER_VK_RENDERER:-depth}" in
-    off) exec "$bridge" "$@" ;;
-    depth) ;;
-    *) echo "NIER_VK_RENDERER accepts depth or off" >&2; exit 2 ;;
+case "${NIER_VK_RENDERER:-scene}" in
+    off) export NIER_SCENE=0; exec "$bridge" "$@" ;;
+    depth) export NIER_SCENE=0 ;;
+    scene) export NIER_SCENE=1 ;;
+    *) echo "NIER_VK_RENDERER accepts scene, depth or off" >&2; exit 2 ;;
 esac
 # If the bridge declines this game revision or encounters another mod,
 # it must be able to pass the command through without NVR enabled.
@@ -33,6 +61,7 @@ if (( ${#localmods[@]} )) || [[ "$(sha256sum -- "$exe" | cut -d' ' -f1)" != 0985
 fi
 if [[ ! -r "$base/build/nvr.so" || ! -r "$base/build/nvr.json" ]]; then
     echo "Missing NVR build, using the existing bridge." >&2
+    export NIER_SCENE=0
     exec "$bridge" "$@"
 fi
 if [[ -n ${VK_LAYER_PATH:-} ]]; then

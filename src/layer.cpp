@@ -8,6 +8,9 @@
 #include <shared_mutex>
 #include <unistd.h>
 #include "renderer.hpp"
+#include "motion.hpp"
+#include "coverage.hpp"
+#include "../bridge/src/nier_device.h"
 
 namespace {
 using namespace nvr;
@@ -31,7 +34,9 @@ bool selected() {
 #define INTERCEPT(X) X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) \
     X(BeginCommandBuffer) X(CmdBeginRendering) X(CmdEndRendering) \
     X(CmdBeginRenderingKHR) X(CmdEndRenderingKHR) X(CmdDrawIndexed) X(DestroyDevice) \
-    X(QueuePresentKHR)
+    X(CreateImage) X(CreateImageView) X(DestroyImage) X(DestroyImageView) \
+    X(CreateSampler) X(DestroySampler) X(UpdateDescriptorSets) X(CmdBindDescriptorSets) \
+    X(CmdPushConstants) X(CmdDraw) X(QueuePresentKHR) X(CmdSetViewportWithCount)
 struct Instance {
     VkInstance instance{};
     PFN_vkGetInstanceProcAddr next{};
@@ -43,14 +48,30 @@ struct Device {
     INTERCEPT(DECLARE)
 #undef DECLARE
     std::unique_ptr<Renderer> backend;
-    std::atomic_uint64_t frames{};
+    std::unique_ptr<Motion> motion;
+    std::atomic_uint64_t frames{},coverageBuilt{},coverageFallback{};
 #ifdef NVR_LAB
     std::string control;
     FILE* timings{};
     ~Device() { if(timings) fclose(timings); }
 #endif
     void report() const {
+        fprintf(stderr,"NVR coverage programs=%" PRIu64 " fallback=%" PRIu64 "\n",
+            coverageBuilt.load(),coverageFallback.load());
+        if(motion)fprintf(stderr,"NVR shadow filter programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 "\n",
+            motion->shadowBuilt.load(),motion->shadowDraws.load(),motion->shadowFallback.load());
+        if(motion)fprintf(stderr,"NVR volume programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 " projected_shadow_draws=%" PRIu64 "\n",
+            motion->volumeBuilt.load(),motion->volumeDraws.load(),motion->volumeFallback.load(),motion->projectorDraws.load());
+        if(motion && motion->inputs.contour)
+            fprintf(stderr,"NVR contour programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 "\n",
+                motion->contourBuilt.load(),motion->contourDraws.load(),motion->contourFallback.load());
+        if(motion)fprintf(stderr,"NVR bilateral programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 " unverified=%" PRIu64 "\n",
+            motion->filterBuilt.load(),motion->filterDraws.load(),motion->filterFallback.load(),motion->invalidViews.load());
+        if(motion)fprintf(stderr,"NVR velocity programs=%" PRIu64 " failures=%" PRIu64 " effects=%" PRIu64 " fallback=%" PRIu64 "\n",
+            motion->velocityBuilt.load(),motion->failures.load(),motion->draws.load(),motion->fallback.load());
         auto& s=backend->stats;
+        fprintf(stderr,"NVR particles programs=%" PRIu64 " binds=%" PRIu64 " failures=%" PRIu64 "\n",
+            s.particlePrograms.load(),s.particleBinds.load(),s.particleFailures.load());
         fprintf(stderr,"NVR depth frames=%" PRIu64 " programs=%" PRIu64 " failures=%" PRIu64
             " scopes=%" PRIu64 " binds=%" PRIu64 " indexed=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "\n",
             frames.load(),s.built.load(),s.failed.load(),s.passes.load(),s.switches.load(),
@@ -83,6 +104,28 @@ template<class T> Device* lookup(T handle) {
 VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uint32_t n,
         const VkGraphicsPipelineCreateInfo* info,const VkAllocationCallbacks* alloc,VkPipeline* out) {
     auto* v=lookup(d);
+    if(n==1 && v->backend && info && out) {
+        const auto code=shadowCoverage(*info);
+        if(!code.empty()) {
+            auto stages=std::array{info->pStages[0],info->pStages[1]};
+            auto fragment=*static_cast<const VkShaderModuleCreateInfo*>(stages[1].pNext);
+            fragment.pCode=code.data();
+            fragment.codeSize=code.size_bytes();
+            stages[1].pNext=&fragment;
+            auto next=*info;
+            next.pStages=stages.data();
+            VkPipeline pipeline{};
+            auto status=v->CreateGraphicsPipelines(d,cache,1,&next,alloc,&pipeline);
+            if(status==VK_SUCCESS) {
+                *out=pipeline;
+                ++v->coverageBuilt;
+                return VK_SUCCESS;
+            }
+            if(pipeline) v->DestroyPipeline(d,pipeline,alloc);
+            if(status==VK_ERROR_DEVICE_LOST) return status;
+            ++v->coverageFallback;
+        }
+    }
     auto result=v->CreateGraphicsPipelines(d,cache,n,info,alloc,out);
     if(result==VK_SUCCESS && v->backend) for(uint32_t i=0;i<n;++i) {
         auto target=classify(info[i]);
@@ -106,16 +149,19 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         }
 #endif
         v->backend->prepare(out[i],target,info[i]);
+        if(v->motion)v->motion->prepare(out[i],info[i]);
     }
     return result;
 }
 void VKAPI_CALL DestroyPipeline(VkDevice d,VkPipeline h,const VkAllocationCallbacks* alloc) {
     auto* v=lookup(d);
+    if(v->motion) v->motion->forget(h);
     if(v->backend) v->backend->forget(h);
     v->DestroyPipeline(d,h,alloc);
 }
 VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd,const VkCommandBufferBeginInfo* info) {
     auto* v=lookup(cmd);
+    if(v->motion) v->motion->recording(cmd);
     if(v->backend) v->backend->cancel(cmd);
     return v->BeginCommandBuffer(cmd,info);
 }
@@ -127,6 +173,7 @@ void VKAPI_CALL CmdBeginRendering##suffix(VkCommandBuffer cmd,const VkRenderingI
 } \
 void VKAPI_CALL CmdEndRendering##suffix(VkCommandBuffer cmd) { \
     auto* v=lookup(cmd); \
+    if(v->motion) v->motion->reset(cmd); \
     if(v->backend) v->backend->end(cmd); \
     v->CmdEndRendering##suffix(cmd); \
 }
@@ -135,6 +182,7 @@ RENDERING(KHR)
 #undef RENDERING
 void VKAPI_CALL CmdBindPipeline(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipeline p) {
     auto* v=lookup(cmd);
+    if(point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->motion) v->motion->bind(cmd,p);
     if(v->backend) v->backend->bind(cmd,point,p);
     else v->CmdBindPipeline(cmd,point,p);
 }
@@ -144,12 +192,108 @@ void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cmd,uint32_t count,uint32_t insta
     if(v->backend) v->backend->draw(cmd,{count,instances,first,offset,base});
     else v->CmdDrawIndexed(cmd,count,instances,first,offset,base);
 }
+VkResult VKAPI_CALL CreateImage(VkDevice d,const VkImageCreateInfo* info,const VkAllocationCallbacks* a,VkImage* out){
+    auto* v=lookup(d);
+    auto result=v->CreateImage(d,info,a,out);
+    if(!result && v->motion)v->motion->update([&]{v->motion->inputs.image(*out,*info);});
+    return result;
+}
+void VKAPI_CALL DestroyImage(VkDevice d,VkImage h,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->update([&]{v->motion->inputs.freeImage(h);});
+    v->DestroyImage(d,h,a);
+}
+VkResult VKAPI_CALL CreateImageView(VkDevice d,const VkImageViewCreateInfo* info,const VkAllocationCallbacks* a,VkImageView* out){
+    auto* v=lookup(d);
+    auto result=v->CreateImageView(d,info,a,out);
+    if(!result && v->motion)v->motion->update([&]{v->motion->inputs.view(*out,*info);});
+    return result;
+}
+void VKAPI_CALL DestroyImageView(VkDevice d,VkImageView h,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->update([&]{v->motion->inputs.freeView(h);});
+    v->DestroyImageView(d,h,a);
+}
+VkResult VKAPI_CALL CreateSampler(VkDevice d,const VkSamplerCreateInfo* info,const VkAllocationCallbacks* a,VkSampler* out){
+    auto* v=lookup(d);
+    auto result=v->CreateSampler(d,info,a,out);
+    if(!result && v->motion)v->motion->sampler(*out,*info);
+    return result;
+}
+void VKAPI_CALL DestroySampler(VkDevice d,VkSampler s,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->release(s);
+    v->DestroySampler(d,s,a);
+}
+void VKAPI_CALL UpdateDescriptorSets(VkDevice d,uint32_t n,const VkWriteDescriptorSet* w,uint32_t m,const VkCopyDescriptorSet* c){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->write(n,w,m,c);
+    v->UpdateDescriptorSets(d,n,w,m,c);
+}
+void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipelineLayout layout,
+    uint32_t first,uint32_t n,const VkDescriptorSet* sets,uint32_t m,const uint32_t* offsets){
+    auto* v=lookup(cmd);
+    if(point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->motion)v->motion->sets(cmd,layout,first,n,sets);
+    v->CmdBindDescriptorSets(cmd,point,layout,first,n,sets,m,offsets);
+}
+void VKAPI_CALL CmdPushConstants(VkCommandBuffer cmd,VkPipelineLayout layout,VkShaderStageFlags stages,
+    uint32_t offset,uint32_t size,const void* bytes){
+    auto* v=lookup(cmd);
+    if((stages&VK_SHADER_STAGE_FRAGMENT_BIT) && v->motion) v->motion->constants(cmd,layout,offset,size,bytes);
+    v->CmdPushConstants(cmd,layout,stages,offset,size,bytes);
+}
+void VKAPI_CALL CmdSetViewportWithCount(VkCommandBuffer cmd,unsigned n,const VkViewport* vp){
+    auto* v=lookup(cmd);
+    if(v->motion)v->motion->viewport(cmd,n,vp);
+    v->CmdSetViewportWithCount(cmd,n,vp);
+}
+void VKAPI_CALL CmdDraw(VkCommandBuffer cmd,uint32_t count,uint32_t instances,uint32_t first,uint32_t base){
+    auto* v=lookup(cmd);
+    Batch b{};
+    if(v->motion && count==4 && instances==1 && !first && !base)b=v->motion->select(cmd);
+    if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.native);
+    if(b.small){
+        VkViewport vp{0,720,1280,-720,0,1};
+        v->CmdSetViewportWithCount(cmd,1,&vp);
+    }
+    v->CmdDraw(cmd,count,instances,first,base);
+    if(b.small) {
+        VkViewport full{0,1440,2560,-1440,0,1};
+        v->CmdSetViewportWithCount(cmd,1,&full);
+    }
+    if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.original);
+}
 VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue,const VkPresentInfoKHR* info) {
     auto* v=lookup(queue);
     if(v->backend) {
         auto frame=++v->frames;
         if(frame==240 || frame%3600==0) v->report();
+        if(v->motion && v->motion->compactFog && !(frame%3600)) {
+            fprintf(stderr,"NVR compact fog passes=%llu composites=%llu.\n",
+                    (unsigned long long)v->motion->compactPasses.load(),
+                    (unsigned long long)v->motion->compactDraws.load());
+        }
 #ifdef NVR_LAB
+        if(frame%8==0){
+            if(const auto* control=getenv("NVR_SPRITE_CONTROL")){
+                if(auto* f=fopen(control,"r")){
+                    auto c=fgetc(f);fclose(f);
+                    v->backend->pairedSprites=c=='p';
+                    if(c=='1' || c=='0')v->backend->particles=c=='1';
+                }
+            }
+        }
+        if(v->backend->pairedSprites.load(std::memory_order_relaxed))
+            v->backend->particles=bool((frame^(frame>>1))&1);
+        if(v->motion && frame%8==0){
+            if(const auto* control=getenv("NVR_MOTION_CONTROL")){
+                if(auto* f=fopen(control,"r")){
+                    auto c=fgetc(f);fclose(f);
+                    if(c=='1' || c=='0')v->motion->enabled=c=='1';
+                }
+            }
+        }
+        if(frame%480==0)v->report();
         auto& b=*v->backend;
         if(v->timings) {
             auto& s=b.stats;
@@ -179,6 +323,7 @@ void VKAPI_CALL DestroyDevice(VkDevice d,const VkAllocationCallbacks* alloc) {
         devices.erase(it);
     }
     if(v->backend) v->report();
+    v->motion.reset();
     v->backend.reset();
     v->DestroyDevice(d,alloc);
 }
@@ -214,7 +359,7 @@ void VKAPI_CALL DestroyInstance(VkInstance i,const VkAllocationCallbacks* alloc)
     }
     ((PFN_vkDestroyInstance)get(i,"vkDestroyInstance"))(i,alloc);
 }
-bool supported(Instance parent,VkPhysicalDevice gpu) {
+bool supported(Instance parent,VkPhysicalDevice gpu,bool& quad) {
     if(!parent.enabled) return false;
     auto get=(PFN_vkGetPhysicalDeviceProperties2)parent.next(parent.instance,"vkGetPhysicalDeviceProperties2");
     if(!get) return false;
@@ -222,11 +367,13 @@ bool supported(Instance parent,VkPhysicalDevice gpu) {
     fp.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
     VkPhysicalDeviceProperties2 info{};
     info.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;info.pNext=&fp;
+    VkPhysicalDeviceSubgroupProperties groups{};
+    groups.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+    fp.pNext=&groups;
     get(gpu,&info);
+    quad=(groups.supportedStages&VK_SHADER_STAGE_FRAGMENT_BIT) && (groups.supportedOperations&VK_SUBGROUP_FEATURE_QUAD_BIT);
     auto& p=info.properties;
-    return p.vendorID==0x10de && p.deviceID==0x17c8 &&
-        p.driverVersion==((580u<<22)|(196u<<14)|(11u<<6)) && fp.shaderSignedZeroInfNanPreserveFloat32 &&
-        p.apiVersion>=VK_API_VERSION_1_2 && p.limits.maxUniformBufferRange>=65536;
+    return nier_compat::supported(p,fp.shaderSignedZeroInfNanPreserveFloat32);
 }
 VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* info,
         const VkAllocationCallbacks* alloc,VkDevice* out) {
@@ -245,13 +392,31 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
 #define GET(name) v->name=(PFN_vk##name)gdpa(*out,"vk" #name);
         INTERCEPT(GET)
 #undef GET
-        if(supported(parent,gpu)) {
+        bool quad=false;
+        if(supported(parent,gpu,quad)) {
             Dispatch api{v->CreateGraphicsPipelines,v->DestroyPipeline,
                 (PFN_vkCreateShaderModule)gdpa(*out,"vkCreateShaderModule"),
                 (PFN_vkDestroyShaderModule)gdpa(*out,"vkDestroyShaderModule"),
                 v->CmdBindPipeline,v->CmdDrawIndexed};
             if(api.create && api.destroy && api.module && api.release && api.bind && api.draw) {
                 v->backend=std::make_unique<Renderer>(*out,api);
+                if(v->CmdDraw && v->CmdBindDescriptorSets && v->CmdPushConstants &&
+                   v->CreateSampler && v->DestroySampler && v->UpdateDescriptorSets)
+                    v->motion=std::make_unique<Motion>(*out,api);
+                if(v->motion && quad && v->CreateImage && v->CreateImageView && v->DestroyImage && v->DestroyImageView)
+                    v->motion->inputs.supported=true;
+                if(v->motion && v->motion->inputs.supported){
+                    const char* fog=std::getenv("NIER_FOG");
+                    const char* scene=std::getenv("NIER_SCENE");
+                    const char* filters=std::getenv("NIER_FILTERS");
+                    v->motion->halfFog=fog && !std::strcmp(fog,"half") &&
+                        scene && !std::strcmp(scene,"1") && filters && !std::strcmp(filters,"2");
+                    v->motion->compactFog=fog && !std::strcmp(fog,"compact") &&
+                        v->CmdSetViewportWithCount && scene && !std::strcmp(scene,"1") &&
+                        filters && !std::strcmp(filters,"2");
+                    const char* edge=std::getenv("NIER_CONTOUR");
+                    v->motion->inputs.contour=edge && std::strcmp(edge,"1")==0;
+                }
                 fprintf(stderr,"NVR depth renderer ready.\n");
 #ifdef NVR_LAB
                 if(auto* dir=getenv("NVR_LAB_DIR")) {

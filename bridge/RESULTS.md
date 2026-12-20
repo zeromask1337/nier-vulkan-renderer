@@ -1,3 +1,5 @@
+> Historical measurements from the earlier renderer. For the current profiles see the [NVR 2 guide](../README.md) and the separate validation archive.
+
 # Uncapped 1440p High on a GTX 980 Ti
 
 The tiled search saved **2.18–2.29 ms per frame** versus the previous short-loop mod. That improved throughput by **16.8–17.9%**. The resulting 12.78–12.97 ms per frame still exceeds the 8.33 ms available at 120 FPS.

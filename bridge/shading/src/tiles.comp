@@ -1,22 +1,25 @@
 #version 460
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_memory_scope_semantics : require
 #define WG gl_ScopeWorkgroup,gl_StorageSemanticsNone,gl_SemanticsRelaxed
 #extension GL_EXT_samplerless_texture_functions : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 // An independent tiled nearest-two search for the specific 96-byte record layout.
-// All workgroup barriers precede all early returns. The lane order never breaks ties.
-layout(local_size_x=32, local_size_y=18) in;
+// The large-input path is uniform. Every invocation on the tiled path passes
+// the same barriers. Iterate set bits by increasing index for equal distances.
+layout(local_size_x=32, local_size_y=9) in;
 layout(binding=0) uniform texture2D depthTex;
 layout(binding=1,std140) uniform Projection { vec4 unused[4]; vec4 lensX,lensY; };
 layout(binding=2,std140) uniform Dispatch { uvec2 size; uint pixels; };
 layout(binding=3,std140) uniform Depth { vec4 range; };
 struct Box { vec4 state,x,y,z,pad,extent; };
 layout(binding=4,std430) readonly buffer InputBoxes { Box boxes[]; };
-struct Pair { vec4 index,weight; };
-layout(binding=5,std430) writeonly buffer Neighbors { Pair outputs[]; };
 
-shared uint masks[4], lo[3], hi[3], nearest, second, unsafeInputs;
+layout(binding=5,std430) writeonly buffer Neighbors { uvec2 outputs[]; };
+
+const uint bins=2u;
+shared uint masks[4*bins], lo[bins], hi[bins], nearest[bins], second[bins], unsafeInputs;
 const float farLimit=10000.0;
 const uint none=0xffffffffu;
 uint key(float f) {
@@ -47,10 +50,24 @@ vec2 interval(vec4 row,vec3 l,vec3 h) {
     bvec3 pos=greaterThanEqual(row.xyz,vec3(0));
     return vec2(projectBox(row,mix(h,l,pos)),projectBox(row,mix(l,h,pos)));
 }
+shared vec4 rows[4*128];
 void consider(uint i,vec3 p,inout vec2 scores,inout uvec2 ids) {
-    vec3 v=vec3(projectBox(boxes[i].x,p),projectBox(boxes[i].y,p),projectBox(boxes[i].z,p));
+    uint q=i;
+    vec4 x=rows[q], y=rows[q+128], z=rows[q+256];
+    vec3 v=vec3(projectBox(x,p),projectBox(y,p),projectBox(z,p));
+    vec3 e=(rows[q+384]).xyz;
+    precise vec3 diff=max(abs(v)-e,0.0);
+    float score=metric(diff);
+    bool wins=score<scores.x;
+    bool next=score<scores.y;
+    ids=uvec2(wins?i:ids.x,wins?ids.x:(next?i:ids.y));
+    scores=vec2(wins?score:scores.x,wins?scores.x:(next?score:scores.y));
+}
+void extra(uint i,vec3 p,inout vec2 scores,inout uvec2 ids) {
+    vec4 x=boxes[i].x,y=boxes[i].y,z=boxes[i].z;
+    vec3 v=vec3(projectBox(x,p),projectBox(y,p),projectBox(z,p));
     vec3 e=boxes[i].extent.xyz;
-    precise vec3 diff=min(e,max(v,-e))-v;
+    precise vec3 diff=max(abs(v)-e,0.0);
     float score=metric(diff);
     bool wins=score<scores.x;
     bool next=score<scores.y;
@@ -59,63 +76,29 @@ void consider(uint i,vec3 p,inout vec2 scores,inout uvec2 ids) {
 }
 void main() {
     uint n=uint(boxes.length()), t=gl_LocalInvocationIndex;
-    uvec2 pixel=gl_GlobalInvocationID.xy;
+
+
+    // Reserve the second half of the 32-byte allocation for full pairs when
+    // a seven-bit index cannot represent every input. The first word is then
+    // an out-of-range weight sentinel, the second is a uvec2 offset.
+    if(n>128u) {
+      precise vec2 scale=vec2(1.0)/(vec2(size)*0.5);
+      precise vec2 proj=vec2(1.0)/vec2(lensX.x,lensY.y);
+      for(uint sub=0u;sub<2u;sub++){
+    uvec2 pixel=gl_WorkGroupID.xy*uvec2(32u,18u)+uvec2((t%16u)+sub*16u,t/16u);
     uint address=pixel.y*size.x+pixel.x;
-    bool valid=address<pixels;
+    bool valid=address<pixels && all(lessThan(pixel,size));
     float d=valid ? fma(texelFetch(depthTex,ivec2(pixel),0).r,range.y,range.x) : 2000.0;
     bool visible=valid && d<2000.0;
-    precise vec2 scale=vec2(1.0)/(vec2(size)*0.5);
     precise vec2 uv=fma(vec2(pixel),vec2(scale.x,-scale.y),vec2(-1,1));
-    precise vec2 proj=vec2(1.0)/vec2(lensX.x,lensY.y);
     precise vec3 p=vec3(proj*(d*uv),-d);
-    if(t<4u) masks[t]=0u;
-    if(t<3u) { lo[t]=none; hi[t]=0u; }
-    if(t==0u) { nearest=second=floatBitsToUint(farLimit); unsafeInputs=0u; }
-    barrier();
-    bool usable=visible && finite3(p);
-    if(visible && !usable) atomicOr(unsafeInputs,1u,WG);
-    uvec3 k=uvec3(key(p.x),key(p.y),key(p.z));
-    uvec3 mins=subgroupMin(usable?k:uvec3(none));
-    uvec3 maxs=subgroupMax(usable?k:uvec3(0));
-    if(subgroupElect()) for(int a=0;a<3;++a) { atomicMin(lo[a],mins[a],WG); atomicMax(hi[a],maxs[a],WG); }
-    barrier();
-    bool enabled=t<min(n,128u) && boxes[t].state.w!=0.0;
-    float lower=0.0;
-    if(enabled && unsafeInputs==0u && lo[0]!=none) {
-        vec3 a=vec3(unkey(lo[0]),unkey(lo[1]),unkey(lo[2]));
-        vec3 b=vec3(unkey(hi[0]),unkey(hi[1]),unkey(hi[2]));
-        vec2 x=interval(boxes[t].x,a,b), y=interval(boxes[t].y,a,b), z=interval(boxes[t].z,a,b);
-        vec3 l=vec3(x.x,y.x,z.x), h=vec3(x.y,y.y,z.y), e=boxes[t].extent.xyz;
-        if(finite3(l) && finite3(h) && finite3(e) && all(greaterThanEqual(e,vec3(0)))) {
-            precise vec3 left=max(-h-e,vec3(0)),right=max(l-e,vec3(0));
-            lower=metric(max(left,right));
-            precise vec3 farthest=max(max(abs(l),abs(h))-e,vec3(0));
-            uint upper=floatBitsToUint(metric(farthest));
-            // Each insertion passes the displaced minimum or the new value to
-            // the next slot. Two distinct records with equal scores both count.
-            uint old=atomicMin(nearest,upper,WG);
-            atomicMin(second,max(old,upper),WG);
-        }
-    }
-    barrier();
-    // An equality can still change which index wins. Preserve original ordering.
-    if(enabled && lower<=uintBitsToFloat(second)) atomicOr(masks[t>>5],1u<<(t&31u),WG);
-    barrier();
-    if(!valid) return;
-    uvec2 ids=uvec2(none);
-    vec2 scores=vec2(farLimit);
-    if(visible) {
-        for(uint word=0u;word<4u;++word) {
-            uint state=masks[word];
-            while(state!=0u) {
-                uint i=word*32u+uint(findLSB(state));
-                state&=state-1u;
-                consider(i,p,scores,ids);
-            }
-        }
-        // Never truncate an unexpected descriptor.
-        for(uint i=128u;i<n;++i) if(boxes[i].state.w!=0.0) consider(i,p,scores,ids);
-    }
+
+    uint bin=uint(d>=14.0);
+
+        if(!valid)continue;
+        uvec2 ids=uvec2(none);
+        vec2 scores=vec2(farLimit);
+        if(visible) for(uint i=0u;i<n;++i) if(boxes[i].state.w!=0.0) extra(i,p,scores,ids);
     vec2 weight=vec2(1,0);
     if(ids.y!=none) {
         float sum=max(scores.x+scores.y,0.01);
@@ -124,6 +107,153 @@ void main() {
         precise float tail=1.0-ratio.y;
         weight=vec2(1.0-ratio.x,tail);
     }
-    outputs[address].index=vec4(ids.x==none?0.0:float(ids.x),ids.y==none?0.0:float(ids.y),0,0);
-    outputs[address].weight=vec4(weight,0,0);
+
+        uvec2 indexes=mix(ids,uvec2(0),equal(ids,uvec2(none)));
+        uint spill=(pixels+address)*2u;
+        outputs[spill]=floatBitsToUint(vec2(indexes));
+        outputs[spill+1u]=floatBitsToUint(weight);
+        outputs[address]=uvec2(0x3dffffffu,spill);
+      }
+      return;
+    }
+    uint tid=t%128u;
+    uint cluster=t/128u;
+    if(t<4u*bins) masks[t]=0u;
+    if(t<bins) { lo[t]=none; hi[t]=0u; }
+    if(t<bins) nearest[t]=second[t]=floatBitsToUint(farLimit);
+    if(t<128u && tid<n && boxes[tid].state.w!=0.0) {
+      rows[tid]=boxes[tid].x;rows[tid+128]=boxes[tid].y;rows[tid+256]=boxes[tid].z;rows[tid+384]=boxes[tid].extent;
+    }
+    if(t==0u)unsafeInputs=0u;
+    barrier();
+    const uint repetitions=2u;
+    float zs[repetitions];
+    precise vec2 scale=vec2(1.0)/(vec2(size)*0.5);
+    precise vec2 proj=vec2(1.0)/vec2(lensX.x,lensY.y);
+    [[unroll]]for(uint sub=0u;sub<repetitions;++sub){
+        uvec2 pixel=gl_WorkGroupID.xy*uvec2(32u,18u)+uvec2((t%16u)+sub*16u,t/16u);
+        uint address=pixel.y*size.x+pixel.x;
+        bool valid=address<pixels && all(lessThan(pixel,size));
+        float d=valid ? fma(texelFetch(depthTex,ivec2(pixel),0).r,range.y,range.x) : 2000.0;
+        bool visible=valid && d<2000.0;
+        precise vec2 uv=fma(vec2(pixel),vec2(scale.x,-scale.y),vec2(-1,1));
+        precise vec3 p=vec3(proj*(d*uv),-d);
+
+        uint bin=uint(d>=14.0);
+        zs[sub]=d;
+        bool usable=visible && finite3(p);
+        if(visible && !usable) atomicOr(unsafeInputs,1u,WG);
+        if (usable) {
+            uint k=key(d);
+            atomicMin(lo[bin],k,WG);
+            atomicMax(hi[bin],k,WG);
+        }
+    }
+    barrier();
+    bool enabled=cluster<bins && tid<min(n,128u) && boxes[tid].state.w!=0.0;
+    float lower=0.0;
+    if(enabled && unsafeInputs==0u && lo[cluster]!=none) {
+        float d0=unkey(lo[cluster]),d1=unkey(hi[cluster]);
+        uvec2 origin=gl_WorkGroupID.xy*uvec2(32u,18u);
+        precise vec2 uv0=fma(vec2(origin),vec2(scale.x,-scale.y),vec2(-1,1));
+        precise vec2 uv1=fma(vec2(origin+uvec2(31u,17u)),vec2(scale.x,-scale.y),vec2(-1,1));
+        precise vec2 a0=proj*(d0*uv0),a1=proj*(d0*uv1);
+        precise vec2 b0=proj*(d1*uv0),b1=proj*(d1*uv1);
+        vec3 a=vec3(min(min(a0,a1),min(b0,b1)),-d1);
+        vec3 b=vec3(max(max(a0,a1),max(b0,b1)),-d0);
+        vec2 x=interval(rows[tid],a,b), y=interval(rows[tid+128],a,b), z=interval(rows[tid+256],a,b);
+        vec3 l=vec3(x.x,y.x,z.x), h=vec3(x.y,y.y,z.y), e=rows[tid+384].xyz;
+        if(finite3(l) && finite3(h) && finite3(e) && all(greaterThanEqual(e,vec3(0)))) {
+            precise vec3 left=max(-h-e,vec3(0)),right=max(l-e,vec3(0));
+            lower=metric(max(left,right));
+            precise vec3 farthest=max(max(abs(l),abs(h))-e,vec3(0));
+            uint upper=floatBitsToUint(metric(farthest));
+            // Each insertion passes the displaced minimum or the new value to
+            // the next slot. Two distinct records with equal scores both count.
+            uint old=atomicMin(nearest[cluster],upper,WG);
+            atomicMin(second[cluster],max(old,upper),WG);
+        }
+    }
+    barrier();
+    // An equality can still change which index wins. Preserve original ordering.
+    if(enabled && lower<=uintBitsToFloat(second[cluster])) atomicOr(masks[(tid>>5)+cluster*4u],1u<<(tid&31u),WG);
+    barrier();
+    // A lane owns two pixels sixteen columns apart. Iterate over the
+    // union of their conservative candidate lists in ascending probe
+    // order. Extra distance tests are harmless and preserve tie order.
+    vec2 distances[2];
+    uvec2 id[2];
+    bool vis[2];
+    vec3 points[2];
+    uint bases[2];
+    [[unroll]]for(uint sub=0u;sub<repetitions;++sub){
+        uvec2 pixel=gl_WorkGroupID.xy*uvec2(32u,18u)+uvec2((t%16u)+sub*16u,t/16u);
+        uint address=pixel.y*size.x+pixel.x;
+        bool valid=address<pixels && all(lessThan(pixel,size));
+        float d=zs[sub];
+        bool visible=valid && d<2000.0;
+        precise vec2 uv=fma(vec2(pixel),vec2(scale.x,-scale.y),vec2(-1,1));
+        precise vec3 p=vec3(proj*(d*uv),-d);
+
+        uint bin=uint(d>=14.0);
+
+        vis[sub]=visible;
+        points[sub]=p;
+        distances[sub]=vec2(farLimit);
+        id[sub]=uvec2(none);
+        bases[sub]=4u*bin;
+    }
+    // Invisible pixels borrow the other pixel's list. Their scores
+    // are reset before encoding. Tail groups never write out of range.
+    if(vis[0] || vis[1]) {
+        uint j0=vis[0]?bases[0]:bases[1];
+        uint j1=vis[1]?bases[1]:bases[0];
+        uint state=masks[j0]|masks[j1];
+        if(state!=0u) {
+            uint i=uint(findLSB(state));
+            state&=state-1u;
+            consider(i,points[0],distances[0],id[0]);
+            consider(i,points[1],distances[1],id[1]);
+        }
+
+        while(state!=0u) {
+            uint i=uint(findLSB(state));
+            state&=state-1u;
+            consider(i,points[0],distances[0],id[0]);
+            consider(i,points[1],distances[1],id[1]);
+        }
+        if((masks[j0+1u]|masks[j0+2u]|masks[j0+3u]|
+        masks[j1+1u]|masks[j1+2u]|masks[j1+3u])!=0u) {
+            for(uint word=1u;word<4u;++word) {
+                uint other=masks[word+j0]|masks[word+j1];
+                while(other!=0u) {
+                    uint i=word*32u+uint(findLSB(other));
+                    other&=other-1u;
+                    consider(i,points[0],distances[0],id[0]);
+                    consider(i,points[1],distances[1],id[1]);
+                }
+            }
+        }
+    }
+    [[unroll]]for(uint sub=0u;sub<repetitions;++sub){
+        uvec2 pixel=gl_WorkGroupID.xy*uvec2(32u,18u)+uvec2((t%16u)+sub*16u,t/16u);
+        uint address=pixel.y*size.x+pixel.x;
+        if(address>=pixels || any(greaterThanEqual(pixel,size)))continue;
+        uvec2 ids=id[sub]; vec2 scores=distances[sub];
+        if(!vis[sub]) { ids=uvec2(none);scores=vec2(farLimit); }
+        vec2 weight=vec2(1,0);
+        if(ids.y!=none) {
+            float sum=max(scores.x+scores.y,0.01);
+            vec2 ratio=scores/sum;
+            // Keep the second subtraction separately rounded on this driver.
+            precise float tail=1.0-ratio.y;
+            weight=vec2(1.0-ratio.x,tail);
+        }
+        // The winning weight and the complement of the runner-up are both in
+        // [0.5, 1]. Their high seven bits are constant, leaving room for the IDs.
+        float complement=1.0-weight.y;
+        uvec2 encoded=floatBitsToUint(vec2(weight.x,complement));
+        uvec2 indexes=mix(ids,uvec2(0),equal(ids,uvec2(none)));
+        outputs[address]=(encoded&0x01ffffffu)|(indexes<<25u);
+    }
 }

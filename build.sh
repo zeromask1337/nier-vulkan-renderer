@@ -4,6 +4,7 @@ out=$(realpath -m "${1:-$(dirname "$0")/build}")
 cd "$(dirname "$0")"
 mkdir -p "$out"
 python3 -B tools/compile.py "$out"
+python3 -B tools/contour.py "$out"
 flags=()
 if [[ ${NVR_LAB:-0} == 1 ]]; then flags+=(-DNVR_LAB); fi
 "${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fPIC -shared -pthread \

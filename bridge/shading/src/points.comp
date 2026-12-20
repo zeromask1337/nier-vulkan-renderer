@@ -1,0 +1,82 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#define WG gl_ScopeWorkgroup,gl_StorageSemanticsNone,gl_SemanticsRelaxed
+// Match the application's 32 by 30 light cells with fewer live lanes.
+#ifndef ROWS
+#define ROWS 3
+#endif
+layout(local_size_x=32,local_size_y=ROWS) in;
+layout(binding=0) uniform texture2D resolved;
+layout(binding=1,r32ui) writeonly uniform uimageBuffer indices;
+layout(binding=2,std140) uniform Projection { vec4 unused[4]; vec4 lensX,lensY; };
+layout(binding=3,std140) uniform Grid { vec4 before[3]; vec4 tiles; };
+layout(binding=4,std140) uniform Screen { vec2 pad; vec2 size; };
+layout(binding=5,std140) uniform Distance { vec4 range; };
+struct Point { vec4 world,view; uvec4 extra; };
+layout(binding=6,std430) readonly buffer Lights { Point points[]; };
+shared uint closest,furthest,front,behind;
+shared uint nearIds[512],farIds[512];
+float plane(vec2 axis,vec2 point) {
+    precise float x=axis.x*axis.x;
+    float inverse=inversesqrt(fma(axis.y,axis.y,x));
+    precise vec2 unit=axis*inverse;
+    precise float a=unit.x*point.x;
+    return fma(unit.y,point.y,a);
+}
+bool inCell(vec4 world,vec3 p,float depth) {
+    vec2 span=size*vec2(1.0/64.0,1.0/60.0);
+    vec2 middle=fma(size,vec2(1.0/64.0,1.0/60.0),-vec2(gl_WorkGroupID.xy));
+    vec2 z=span*vec2(lensX.x,-lensY.y);
+    float cap=-world.w;
+    return plane(vec2(-z.x,middle.x-1.0),p.xz)>=cap &&
+           plane(vec2(z.x,-middle.x),p.xz)>=cap &&
+           plane(vec2(-z.y,middle.y-1.0),p.yz)>=cap &&
+           plane(vec2(z.y,-middle.y),p.yz)>=cap &&
+           depth+p.z>=cap;
+}
+void main(){
+    const uint lanes=32u*ROWS;
+    const uint maximum=0x7f7fffffu;
+    uint t=gl_LocalInvocationIndex;
+    if(t==0u){closest=maximum;furthest=front=behind=0u;}
+    uint a=maximum,b=0u;
+    uvec2 origin=gl_WorkGroupID.xy*uvec2(32u,30u);
+    for(uint y=gl_LocalInvocationID.y;y<30u;y+=ROWS){
+        uvec2 xy=origin+uvec2(gl_LocalInvocationID.x,y);
+        if(all(lessThan(xy,uvec2(size)))) {
+            uint d=floatBitsToUint(fma(texelFetch(resolved,ivec2(xy),0).r,range.y,range.x));
+            a=min(a,d);b=max(b,d);
+        }
+    }
+    a=subgroupMin(a);b=subgroupMax(b);
+    barrier();
+    if(subgroupElect()){
+        atomicMin(closest,a,WG);
+        atomicMax(furthest,b,WG);
+    }
+    barrier();
+    uint n=uint(points.length());
+    for(uint i=t;i<n;i+=lanes) {
+        vec4 position=points[i].world;
+        vec3 p=points[i].view.xyz;
+        if(inCell(position,p,uintBitsToFloat(furthest))) {
+            if(-p.z-uintBitsToFloat(closest)>=-position.w) {
+                uint slot=atomicAdd(front,1u,WG);if(slot<512)nearIds[slot]=i;
+            }else{
+                uint slot=atomicAdd(behind,1u,WG);if(slot<512)farIds[slot]=i;
+            }
+        }
+    }
+    barrier();
+    uint first=(gl_WorkGroupID.x+uint(tiles.x)*gl_WorkGroupID.y)*(n+2u);
+    uint len=min(front,512u),tail=min(behind,512u);
+    for(uint i=t;i<len;i+=lanes) imageStore(indices,int(first+i),uvec4(nearIds[i],0,0,0));
+    for(uint i=t;i<tail;i+=lanes) imageStore(indices,int(first+len+1u+i),uvec4(farIds[i],0,0,0));
+    if(t==0u) {
+        imageStore(indices,int(first+len),uvec4(65535,0,0,0));
+        imageStore(indices,int(first+len+tail+1u),uvec4(65534,0,0,0));
+    }
+}
