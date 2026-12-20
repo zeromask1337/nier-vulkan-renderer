@@ -1,6 +1,6 @@
-# NieR Vulkan Renderer 2.3
+# NieR Vulkan Renderer 2.4
 
-Download the [Proton package](https://github.com/zeromask1337/nier-vulkan-renderer/releases/tag/v2.3) for Linux x86-64. See the [installation instructions](packaging/README.md) and [third-party notices](packaging/NOTICES.md).
+Download the [Proton package](https://github.com/zeromask1337/nier-vulkan-renderer/releases/tag/v2.4) for Linux x86-64. See the [installation instructions](packaging/README.md) and [third-party notices](packaging/NOTICES.md).
 
 ## Build from source
 

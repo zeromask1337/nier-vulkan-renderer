@@ -1,4 +1,4 @@
-# NieR Vulkan Renderer 2.3
+# NieR Vulkan Renderer 2.4
 
 An unofficial performance mod for **NieR:Automata on Steam, Linux x86-64 and Proton**. One download includes the Full profile and an experimental MSAA fallback. No native Windows, Game Pass or console build is included.
 
@@ -28,23 +28,23 @@ Both profiles require the regular 64-bit executable from Steam AppID 524220, bui
 
 Use desktop Steam with Proton and working Vulkan. Start the unmodified game once, close it, back up your saves and copy your existing Steam Launch Options somewhere safe. Start with no other rendering or timing mods. Use a writable Linux filesystem under your home directory with executable permissions and normal symlink support. Allow at least 1 GiB free for Full. Avoid installing inside the Steam game or Proton folders.
 
-1. Download **NieR-Vulkan-2.3-Proton.zip** and the adjacent **NieR-Vulkan-2.3-SHA256SUMS**. In the download directory run the following.
+1. Download **NieR-Vulkan-2.4-Proton.zip** and the adjacent **NieR-Vulkan-2.4-SHA256SUMS**. In the download directory run the following.
 
    ```bash
-   sha256sum -c NieR-Vulkan-2.3-SHA256SUMS
-   unzip NieR-Vulkan-2.3-Proton.zip
-   cd nier-vulkan-2.3
+   sha256sum -c NieR-Vulkan-2.4-SHA256SUMS
+   unzip NieR-Vulkan-2.4-Proton.zip
+   cd nier-vulkan-2.4
    ```
 
 2. Choose **one** installation method.
 
-   - **Per user, recommended.** Run `bash install.sh`. This checks the manifest, copies the release to `~/.local/share/nier-vulkan-2.3` (or XDG_DATA_HOME) and prints the Steam command. No sudo. Existing installations are preserved.
+   - **Per user, recommended.** Run `bash install.sh`. This checks the manifest, copies the release to `~/.local/share/nier-vulkan-2.4` (or XDG_DATA_HOME) and prints the Steam command. No sudo. Existing installations are preserved.
    - **Portable.** Keep the extracted folder in a permanent location and run `./run.sh --check` there. If permissions were lost, run `chmod u+x *.sh bridge/*.sh bridge/shading/run.sh packaging/check-gpu` first. The check verifies the package and probes the GPU. It does not launch the game.
 
 3. Copy the printed line, including the quotes and literal `%command%`, into **Steam → Library → NieR:Automata → Properties → General → Launch Options**. Replace the previous options for the first test. Example only, use the actual absolute path printed on your system.
 
    ```sh
-   "/absolute/path/to/nier-vulkan-2.3/run.sh" %command%
+   "/absolute/path/to/nier-vulkan-2.4/run.sh" %command%
    ```
 
 4. Start from Steam. To force the MSAA profile even when the GPU check passes, add `NIER_PROFILE=msaa ` before the opening quote. To require Full and pass through to the ordinary Steam command if its GPU check fails, use `NIER_PROFILE=full `. Keep the wrapper path unchanged. Never launch the internal engine or bridge scripts directly.

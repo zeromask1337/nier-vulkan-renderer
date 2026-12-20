@@ -1,4 +1,4 @@
-# NVR 2.3 credits
+# NVR 2.4 credits
 
 An independent mod for owners of the Steam game. No affiliation with Square Enix, PlatinumGames, Valve, AMD or NVIDIA. Game content and trademarks belong to their owners. No game executable, UI archive, original game modules, captures or saves are supplied.
 
