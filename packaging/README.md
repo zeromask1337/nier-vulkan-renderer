@@ -1,4 +1,4 @@
-# NieR Vulkan Renderer 2.4
+# NieR Vulkan Renderer 2.5
 
 An unofficial performance mod for **NieR:Automata on Steam, Linux x86-64 and Proton**. One download includes the Full profile and an experimental MSAA fallback. No native Windows, Game Pass or console build is included.
 
@@ -6,7 +6,7 @@ An unofficial performance mod for **NieR:Automata on Steam, Linux x86-64 and Pro
 
 | Profile | Who can try it | What changes |
 | --- | --- | --- |
-| **Full** | At least one compatible Vulkan 1.3+ GPU, matching Steam build, English UI | Custom DXVK, Vulkan scene and lighting work, geometry caching, compact fog, AMD FSR 3.1 for 3D gameplay, native-resolution UI, optional high-FPS timing plugin |
+| **Full** | At least one compatible Vulkan 1.3+ GPU, matching Steam build, English UI | Custom DXVK, Vulkan scene and lighting work, geometry caching, compact fog, fast 2-pass temporal upscaler (with opt-in AMD FSR 3.1), native-resolution UI, optional high-FPS timing plugin |
 | **MSAA** | Linux/Proton users on the same game build with working DXVK and MSAA | One Vulkan layer changes shading on recognized multisample pipelines. Keeps the existing Proton DXVK, menus, resolution and frame limit. No FSR or timing download. |
 
 **Automatic selection** chooses Full if at least one visible hardware GPU passes the Vulkan check, including on multi-GPU systems. If the check fails, the launcher selects MSAA. CPU renderers are excluded. There is no GPU model or driver version restriction.
@@ -28,23 +28,23 @@ Both profiles require the regular 64-bit executable from Steam AppID 524220, bui
 
 Use desktop Steam with Proton and working Vulkan. Start the unmodified game once, close it, back up your saves and copy your existing Steam Launch Options somewhere safe. Start with no other rendering or timing mods. Use a writable Linux filesystem under your home directory with executable permissions and normal symlink support. Allow at least 1 GiB free for Full. Avoid installing inside the Steam game or Proton folders.
 
-1. Download **NieR-Vulkan-2.4-Proton.zip** and the adjacent **NieR-Vulkan-2.4-SHA256SUMS**. In the download directory run the following.
+1. Download **NieR-Vulkan-2.5-Proton.zip** and the adjacent **NieR-Vulkan-2.5-SHA256SUMS**. In the download directory run the following.
 
    ```bash
-   sha256sum -c NieR-Vulkan-2.4-SHA256SUMS
-   unzip NieR-Vulkan-2.4-Proton.zip
-   cd nier-vulkan-2.4
+   sha256sum -c NieR-Vulkan-2.5-SHA256SUMS
+   unzip NieR-Vulkan-2.5-Proton.zip
+   cd nier-vulkan-2.5
    ```
 
 2. Choose **one** installation method.
 
-   - **Per user, recommended.** Run `bash install.sh`. This checks the manifest, copies the release to `~/.local/share/nier-vulkan-2.4` (or XDG_DATA_HOME) and prints the Steam command. No sudo. Existing installations are preserved.
+   - **Per user, recommended.** Run `bash install.sh`. This checks the manifest, copies the release to `~/.local/share/nier-vulkan-2.5` (or XDG_DATA_HOME) and prints the Steam command. No sudo. Existing installations are preserved.
    - **Portable.** Keep the extracted folder in a permanent location and run `./run.sh --check` there. If permissions were lost, run `chmod u+x *.sh bridge/*.sh bridge/shading/run.sh packaging/check-gpu` first. The check verifies the package and probes the GPU. It does not launch the game.
 
 3. Copy the printed line, including the quotes and literal `%command%`, into **Steam → Library → NieR:Automata → Properties → General → Launch Options**. Replace the previous options for the first test. Example only, use the actual absolute path printed on your system.
 
    ```sh
-   "/absolute/path/to/nier-vulkan-2.4/run.sh" %command%
+   "/absolute/path/to/nier-vulkan-2.5/run.sh" %command%
    ```
 
 4. Start from Steam. To force the MSAA profile even when the GPU check passes, add `NIER_PROFILE=msaa ` before the opening quote. To require Full and pass through to the ordinary Steam command if its GPU check fails, use `NIER_PROFILE=full `. Keep the wrapper path unchanged. Never launch the internal engine or bridge scripts directly.
@@ -55,7 +55,7 @@ The launcher requires Bash, GNU coreutils, x86-64 Vulkan, libcrypto.so.3 and a r
 
 **Full** starts at Balanced with compact fog and geometry caching. Choose **Settings → Screen → Resolution** for display size and **AMD FSR 3.1** for reconstruction. Confirm Yes to save, or decline or wait for the timeout to revert. The confirmed preset in `fsr-mode.txt` takes precedence over the launcher default. Normal game settings and saves still use their usual location. Legacy NVR inputs of 1504×848 and 1712×960 initially map to 1440p output.
 
-**AMD FSR 3.1 applies only to 3D gameplay.** The title screen, settings and pause menus, and HUD render at the native output resolution without FSR jitter or upscaling. At 2560×1440 with Balanced, for example, the 3D scene renders at 1504×848 while the UI stays at 2560×1440.
+**Temporal reconstruction applies only to 3D gameplay.** By default (`NIER_TEMPORAL=fast`), NVR 2.5 uses a lightweight 2-pass temporal upscaler (fused 1-pass in Native AA) that cuts GPU upscaling cost by 4.4×–6.3× on Maxwell-class GPUs compared to FSR 3.1.4 while reducing VRAM usage and ghosting; prefix `NIER_TEMPORAL=fsr3 ` to switch back to AMD FSR 3.1.4. The title screen, settings and pause menus, and HUD always render at native output resolution without jitter or upscaling. At 2560×1440 with Balanced, for example, the 3D scene renders at 1504×848 while the UI stays at 2560×1440.
 
 | FSR preset | 3D scene at 2560×1440 | 3D scene at 1920×1080 |
 | --- | --- | --- |
@@ -74,7 +74,12 @@ Native AA uses all output pixels. Select Off to re-enable the game's regular AA 
 
 ## What was measured?
 
-At the southern overlook with 1440p output and Balanced, the final two renderer changes saved 0.128 ms on average over six paired stationary comparisons. Mean FPS rose from 134.02 to 136.36. The 99th-percentile frame time was 8.54 ms, above the 8.33 ms budget for 120 FPS. This compares two development builds on one machine. It is neither a stock comparison nor a guarantee of 120 FPS. All six presets were checked in gameplay at 1080p and 1440p on that system. The fallback profile has no cross-GPU benchmark.
+At Park Ruins (Attraction Sq.) on a GTX 980 Ti with 2560×1440 uncapped output (Core i5-11400F, driver 580.196.11, Proton 11.0-3):
+
+- **Fast 2-pass TAAU vs FSR 3.1.4 (standalone GPU benchmark):** upscaler cost dropped from 4.33 → 0.69 ms (Native AA), 2.80 → 0.62 ms (Quality), 2.52 → 0.56 ms (Balanced), 2.25 → 0.51 ms (Performance), and 1.87 → 0.43 ms (Ultra Perf.).
+- **In-game v2.5 (Fast TAAU + render-thread CPU optimizations):** Quality fast reached **173.39 FPS** (5.77 ms mean, 7.83 ms P99, 84.9% GPU busy) versus 151.15 FPS on v2.4 Quality FSR 3.1.4 and 130.53 FPS on 8× MSAA. Render-thread CPU cost fell ~20–30% (4.77 → 3.25–3.35 ms/frame) across persistent constant-buffer mirroring, cached camera matrices, SSE2 transform/lighting culling, lock-free mesh lookup, AVX2 stream tail scanning, constant-buffer full-range fast-path, and borrowed view pointers.
+
+These are single-machine measurements on one hardware configuration, not a cross-GPU guarantee. The fallback profile has no cross-GPU benchmark.
 
 ## Rollback and support
 

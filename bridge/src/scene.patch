@@ -315,7 +315,7 @@
      AddCost(GpuCostEstimate::Transfer);
  
      VkClearValue clearValue;
-+    if (m_depth.pending && dsv->GetImageView()->image() == m_depth.dst)
++    if (m_depth.pending && dsv->GetImageViewPtr()->image() == m_depth.dst)
 +      m_depth.retire(aspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
      clearValue.depthStencil.depth   = Depth;
      clearValue.depthStencil.stencil = Stencil;
@@ -632,7 +632,7 @@
 +    if (!kind || kind>4 || m_fx.invalid || m_fx.step==6) return false;
 +    auto& om=s.om;
 +    if (!om.rtvs[0]) return false;
-+    const auto& info=om.rtvs[0]->GetImageView()->image()->info();
++    const auto& info=om.rtvs[0]->GetImageViewPtr()->image()->info();
 +    const unsigned w=info.extent.width, h=info.extent.height;
 +    if (info.format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !nier::sceneExtent(w,h,info.sampleCount)) return false;
 +    auto& viewport=s.rs.viewports[0];
@@ -709,9 +709,9 @@
 +        s.ps->GetCommonShader()->GetShader()->debugName()!="fs.4b4cfaa237d6571f75b6eb6a7bdafa0b") return false;
 +    const auto& view=s.srv[D3D11ShaderType::ePixel].views[0];
 +    const auto& sampler=s.samplers[D3D11ShaderType::ePixel].samplers[0];
-+    if (!view || !view->GetImageView() || !sampler) return false;
-+    auto srcView=view->GetImageView();
-+    auto dstView=s.om.rtvs[0]->GetImageView();
++    auto* srcView=view ? view->GetImageViewPtr() : nullptr;
++    if (!srcView || !sampler) return false;
++    auto* dstView=s.om.rtvs[0]->GetImageViewPtr();
 +    if (srcView->image()!=m_sceneCopy->scratch || dstView->image()==srcView->image())return false;
 +    auto simple=[](const DxvkImageView& v) {
 +      auto a=v.info();
@@ -756,7 +756,7 @@
  
      // Batch consecutive draws if there are no state changes
      if (m_csDataType == D3D11CmdType::Draw) {
-@@ -3574,23 +3879,735 @@
+@@ -3574,23 +3879,743 @@
        }
      }
  
@@ -919,7 +919,7 @@
 +
 +  template<typename ContextType>
 +  bool D3D11CommonContext<ContextType>::testShadow(
-+          const VkDrawIndexedIndirectCommand& cmd,nier::Shape shape) {
++          const VkDrawIndexedIndirectCommand& cmd,nier::Shape shape,VkExtent3D extent) {
 +    auto& s=m_state;
 +    const auto& ia=s.ia;
 +    const auto& v=ia.vertexBuffers[0];
@@ -948,7 +948,6 @@
 +    nier::Matrix matrix;
 +    auto& cache = m_sceneCamera[1];
 +    const auto* buffer = cb.buffers[5].buffer.ptr();
-+    const auto extent = s.om.rtvs[0]->GetImageView()->image()->info().extent;
 +    if (!cache.matches(buffer, extent)) {
 +      cache.buffer = nullptr;
 +      std::memcpy(&matrix, view, sizeof(matrix));
@@ -1043,7 +1042,7 @@
 +    for (const auto& t : s.so.targets)
 +      if (t.buffer) return false;
 +    if (s.ps && s.ps->GetCommonShader()->GetBindingMask().uavMask) return false;
-+    auto c = s.om.rtvs[0]->GetImageView()->image();
++    auto c = s.om.rtvs[0]->GetImageViewPtr()->image();
 +    auto& info = c->info();
 +    if (shadow ? (info.extent.width != 2048 || info.extent.height != 2048 ||
 +                  info.format != VK_FORMAT_R32_SFLOAT || info.sampleCount != 1)
@@ -1059,7 +1058,7 @@
 +      return false;
 +
 +    if (other)
-+      return m_shadowCull && testShadow(cmd,shape);
++      return m_shadowCull && testShadow(cmd,shape,info.extent);
 +
 +    const auto& cb = s.cbv[D3D11ShaderType::eVertex];
 +    auto data = [&](uint32_t slot, uint32_t matrices) -> const uint8_t* {
@@ -1226,24 +1225,32 @@
 +      box=i.buffer->mesh->get(*v.buffer->mesh,v.buffer->GetCookie(),cmd.firstIndex,cmd.indexCount);
 +    } catch (const std::bad_alloc&) {}
 +    if (!box)return 0;
-+    unsigned skipped=0;
-+    for (auto k:{20u,22u}) {
-+      auto bit=k==20?1u:2u;
++    const nier::Illumination* lights[2]={nullptr,nullptr};
++    for (unsigned idx=0;idx<2;++idx) {
++      const unsigned bit=1u<<idx;
 +      if (!(m_lighting&bit)) continue;
-+      const auto& srv=s.srv[D3D11ShaderType::ePixel].views[k];
++      const auto& srv=s.srv[D3D11ShaderType::ePixel].views[idx?22u:20u];
 +      if (!srv || srv->GetResourceType()!=D3D11_RESOURCE_DIMENSION_BUFFER) continue;
-+      auto view=srv->GetViewInfo();
++      const auto& view=srv->GetViewInfo();
 +      auto* buffer=static_cast<D3D11Buffer*>(view.pResource);
 +      const auto& light=buffer->illumination;
-+      if (!light || light->type!=bit || view.Buffer.Offset ||
-+          view.Buffer.Length!=buffer->Desc()->ByteWidth) continue;
-+      bool visible=false;
-+      for (uint32_t j=0;j<cmd.instanceCount;++j) {
++      if (light && light->type==bit && !view.Buffer.Offset &&
++          view.Buffer.Length==buffer->Desc()->ByteWidth)
++        lights[idx]=light.get();
++    }
++    unsigned skipped=0;
++    if (lights[0] || lights[1]) {
++      bool vis[2]={!lights[0],!lights[1]};
++      for (uint32_t j=0;j<cmd.instanceCount && !(vis[0]&&vis[1]);++j) {
 +        nier::Matrix matrix;
 +        std::memcpy(&matrix,objects+j*sizeof(matrix),sizeof(matrix));
-+        if (!light->outside(*box,matrix)) {visible=true;break;}
++        const auto wb=nier::Illumination::expand(*box,matrix);
++        if (!wb.valid) {vis[0]=vis[1]=true;break;}
++        if (!vis[0] && !lights[0]->outside(wb)) vis[0]=true;
++        if (!vis[1] && !lights[1]->outside(wb)) vis[1]=true;
 +      }
-+      if (!visible)skipped|=bit;
++      if (!vis[0]) skipped|=1u;
++      if (!vis[1]) skipped|=2u;
 +    }
 +    ++m_illumStats[skipped];
 +    return skipped;
@@ -1278,7 +1285,7 @@
 +       s.vs->GetCommonShader()->effect!=7 || s.ps->GetCommonShader()->effect!=4 ||
 +       s.gs || s.hs || s.ds || s.om.dsv || s.pr.predicateObject || m_depth.queries ||
 +       s.ps->GetCommonShader()->GetBindingMask().uavMask)return false;
-+    auto target=s.om.rtvs[0]->GetImageView();
++    auto* target=s.om.rtvs[0]->GetImageViewPtr();
 +    if(target->info().format!=VK_FORMAT_R8G8B8A8_UNORM)return false;
 +    for(unsigned i=1;i<s.om.rtvs.size();i++) if(s.om.rtvs[i])return false;
 +    for(const auto& t:s.so.targets) if(t.buffer)return false;
@@ -1317,10 +1324,10 @@
 +    if(!color || std::memcmp(color,white,sizeof(white)))return false;
 +    const auto& sampler=s.samplers[D3D11ShaderType::ePixel].samplers[0];
 +    const auto& view=s.srv[D3D11ShaderType::ePixel].views[0];
-+    if(!view || !view->GetImageView() || !sampler)return false;
++    auto* source=view ? view->GetImageViewPtr() : nullptr;
++    if(!source || !sampler)return false;
 +    D3D11_SAMPLER_DESC ss={};
 +    sampler->GetDesc(&ss);
-+    auto source=view->GetImageView();
 +    const auto& key=source->info();
 +    const auto& input=source->image()->info();
 +    const auto& output=target->image()->info();
@@ -1367,7 +1374,7 @@
 +    if (!shadow && vs->seedRole!=1) return false;
 +    for (const auto& t:s.so.targets) if (t.buffer) return false;
 +    if (s.ps && s.ps->GetCommonShader()->GetBindingMask().uavMask) return false;
-+    const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
++    const auto& info=s.om.rtvs[0]->GetImageViewPtr()->image()->info();
 +    if (info.format!=VK_FORMAT_R32_SFLOAT || (shadow ?
 +        (info.extent.width!=2048 || info.extent.height!=2048 || info.sampleCount!=1) :
 +        !nier::sceneExtent(info.extent.width,info.extent.height,info.sampleCount))) return false;
@@ -1483,11 +1490,12 @@
 +          const auto& cb=m_state.cbv[D3D11ShaderType::ePixel].buffers[1];
 +          const auto& texture=m_state.srv[D3D11ShaderType::ePixel].views;
 +          if (cb.buffer && cb.buffer->surfaceProfile==ps->profile && !cb.constantOffset &&
-+              cb.constantBound>=4 && texture[12] && texture[19] &&
-+              texture[12]->GetImageView() && texture[12]->GetImageView()==texture[19]->GetImageView()) {
-+            ++m_materialStats[1];
-+            ++m_materialStats[ps->profile==1?2:3];
-+            variant|=4;
++              cb.constantBound>=4 && texture[12] && texture[19]) {
++            if (auto* view=texture[12]->GetImageViewPtr(); view && view==texture[19]->GetImageViewPtr()) {
++              ++m_materialStats[1];
++              ++m_materialStats[ps->profile==1?2:3];
++              variant|=4;
++            }
 +          }
 +        }
 +      }
@@ -1544,6 +1552,15 @@
          constexpr VkShaderStageFlagBits stage = GetShaderStage(ShaderStage);
  
          uint32_t slotId = D3D11ShaderResourceMapping::computeCbvBinding(ShaderStage,
+@@ -3725,7 +4758,7 @@
+         if (!m_nierPending.empty())
+           nierObserve(m_state.om.rtvs[i]->GetViewInfo().pResource);
+         attachments.color[i].view = m_state.om.rtvs[i]->GetImageView();
+-        sampleCount = m_state.om.rtvs[i]->GetSampleCount();
++        sampleCount = attachments.color[i].view->image()->info().sampleCount;
+       }
+     }
+
 @@ -3737,11 +4770,77 @@
          depthBiasRepresentation.depthBiasRepresentation = FormatToDepthBiasRepresentation(m_state.om.dsv->GetViewFormat());
      }
@@ -1805,7 +1822,7 @@
 +         && pDstTexture->GetImage() != pSrcTexture->GetImage()) {
 +          auto target = pDstTexture->GetImage();
 +          auto desc = pDstTexture->Desc();
-+          bool bound = m_state.om.dsv && m_state.om.dsv->GetImageView()->image() == target;
++          bool bound = m_state.om.dsv && m_state.om.dsv->GetImageViewPtr()->image() == target;
 +          if (desc->BindFlags == D3D11_BIND_DEPTH_STENCIL && !desc->MiscFlags
 +           && desc->Usage == D3D11_USAGE_DEFAULT && !desc->CPUAccessFlags
 +           && desc->ArraySize == 1 && desc->MipLevels == 1 && desc->Depth == 1
@@ -1872,13 +1889,86 @@
    bool D3D11CommonContext<ContextType>::HasDirtyGraphicsBindings() {
 +    // All direct, indirect, auto and vendor multi-draw entry points call
 +    // this before recording. Setting an attachment alone cannot sample it.
-+    if (m_depth.pending && m_state.om.dsv && m_state.om.dsv->GetImageView()->image() == m_depth.dst) {
++    if (m_depth.pending && m_state.om.dsv && m_state.om.dsv->GetImageViewPtr()->image() == m_depth.dst) {
 +      m_depth.retire();
 +    }
      return (m_state.lazy.shadersDirty & m_state.lazy.shadersUsed).any(
        D3D11ShaderType::eVertex, D3D11ShaderType::eGeometry,
        D3D11ShaderType::eHull,   D3D11ShaderType::eDomain,
-@@ -5617,6 +6777,20 @@
+@@ -5229,23 +6389,25 @@
+     auto& bindings = m_state.cbv[ShaderStage];
+
+     for (uint32_t i = 0; i < NumBuffers; i++) {
++      auto& slot = bindings.buffers[StartSlot + i];
+       auto newBuffer = static_cast<D3D11Buffer*>(ppConstantBuffers[i]);
+
++      // A zero-offset SetConstantBuffers1 range can still be shorter.
++      if (slot.buffer.ptr() == newBuffer && (!newBuffer || slot.fullRange))
++        continue;
++
+       uint32_t constantCount = newBuffer
+         ? std::min(newBuffer->Desc()->ByteWidth / 16, UINT(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT))
+         : 0u;
+
+-      if (bindings.buffers[StartSlot + i].buffer         != newBuffer
+-       || bindings.buffers[StartSlot + i].constantOffset != 0
+-       || bindings.buffers[StartSlot + i].constantCount  != constantCount) {
+-        bindings.buffers[StartSlot + i].buffer         = newBuffer;
+-        bindings.buffers[StartSlot + i].constantOffset = 0;
+-        bindings.buffers[StartSlot + i].constantCount  = constantCount;
+-        bindings.buffers[StartSlot + i].constantBound  = constantCount;
++      slot.buffer         = newBuffer;
++      slot.constantOffset = 0;
++      slot.constantCount  = constantCount;
++      slot.constantBound  = constantCount;
++      slot.fullRange      = newBuffer != nullptr;
+
+-        if (!DirtyConstantBuffer(ShaderStage, StartSlot + i, !newBuffer))
+-          BindConstantBuffer(ShaderStage, StartSlot + i, newBuffer, 0, constantCount);
+-      }
++      if (!DirtyConstantBuffer(ShaderStage, StartSlot + i, !newBuffer))
++        BindConstantBuffer(ShaderStage, StartSlot + i, newBuffer, 0, constantCount);
+     }
+
+     bindings.maxCount = std::clamp(StartSlot + NumBuffers,
+@@ -5269,10 +6431,11 @@
+       UINT constantOffset;
+       UINT constantCount;
+       UINT constantBound;
++      UINT fullCount = 0;
+
+       if (likely(newBuffer != nullptr)) {
+         UINT bufferConstantsCount = newBuffer->Desc()->ByteWidth / 16;
+-        constantBound = std::min(bufferConstantsCount, UINT(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT));
++        fullCount = std::min(bufferConstantsCount, UINT(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT));
+
+         if (likely(pFirstConstant && pNumConstants)) {
+           constantOffset  = pFirstConstant[i];
+@@ -5286,7 +6449,8 @@
+             : constantCount;
+         } else {
+           constantOffset  = 0;
+-          constantCount   = constantBound;
++          constantCount   = fullCount;
++          constantBound   = fullCount;
+         }
+       } else {
+         constantOffset  = 0;
+@@ -5294,7 +6458,12 @@
+         constantBound   = 0;
+       }
+
+-      // Do a full rebind if either the buffer changes
++      // Compare the requested count, since an oversized range can be
++      // clamped to the same bound but must still round-trip through Get.
++      bindings.buffers[StartSlot + i].fullRange =
++        newBuffer && !constantOffset && constantCount == fullCount;
++
++      // Do a full rebind if the buffer changes
+       if (bindings.buffers[StartSlot + i].buffer != newBuffer) {
+         bindings.buffers[StartSlot + i].buffer = newBuffer;
+         bindings.buffers[StartSlot + i].constantOffset = constantOffset;
+@@ -5617,6 +6786,20 @@
      const void*                             pSrcData) {
      constexpr uint32_t MaxDirectUpdateSize = 64u;
  
@@ -1899,7 +1989,7 @@
      DxvkBufferSlice bufferSlice = pDstBuffer->GetBufferSlice(Offset, Length);
  
      if (Length <= MaxDirectUpdateSize && !((Offset | Length) & 0x3)) {
-@@ -5706,6 +6880,18 @@
+@@ -5706,6 +6889,18 @@
  
      if (!util::isBlockAligned(offset, extent, formatInfo->blockSize, mipExtent))
        return;
@@ -1918,6 +2008,46 @@
  
      auto stagingSlice = AllocStagingBuffer(util::computeImageDataSize(packedFormat, extent));
  
+@@ -5891,24 +7086,25 @@
+           UINT                              NumViews,
+           ID3D11RenderTargetView* const*    ppRenderTargetViews,
+           ID3D11DepthStencilView*           pDepthStencilView) {
+-    Rc<DxvkImageView> refView;
++    DxvkImageView* refView = nullptr;
+
+     VkExtent3D dsvExtent = { 0u, 0u, 0u };
+     VkExtent3D rtvExtent = { 0u, 0u, 0u };
+
+     if (pDepthStencilView != nullptr) {
+       refView = static_cast<D3D11DepthStencilView*>(
+-        pDepthStencilView)->GetImageView();
++        pDepthStencilView)->GetImageViewPtr();
+       dsvExtent = refView->mipLevelExtent(0);
+     }
+
+     for (uint32_t i = 0; i < NumViews; i++) {
+       if (ppRenderTargetViews[i] != nullptr) {
+-        auto curView = static_cast<D3D11RenderTargetView*>(
+-          ppRenderTargetViews[i])->GetImageView();
++        auto* curView = static_cast<D3D11RenderTargetView*>(
++          ppRenderTargetViews[i])->GetImageViewPtr();
++        const VkExtent3D curExtent = curView->mipLevelExtent(0);
+
+         if (!rtvExtent.width)
+-          rtvExtent = curView->mipLevelExtent(0);
++          rtvExtent = curExtent;
+
+         if (refView != nullptr) {
+           // Render target views must all have the same sample count,
+@@ -5923,8 +7119,6 @@
+             return false;
+
+           // Color targets must all be the same size
+-          VkExtent3D curExtent = curView->mipLevelExtent(0);
+-
+           if (curExtent.width  != rtvExtent.width
+            || curExtent.height != rtvExtent.height)
+             return false;
 --- a/src/d3d11/d3d11_context.h
 +++ b/src/d3d11/d3d11_context.h
 @@ -1,6 +1,7 @@
@@ -2071,7 +2201,7 @@
 +            const uint8_t* models, const nier::Transform& camera, bool z, bool wind,
 +            const nier::Matrix* axes, const float* wave);
 +    unsigned m_shadowCull=0, m_treeStats[4]={};
-+    bool testShadow(const VkDrawIndexedIndirectCommand& cmd,nier::Shape shape);
++    bool testShadow(const VkDrawIndexedIndirectCommand& cmd,nier::Shape shape,VkExtent3D extent);
 +    unsigned m_illumStats[4]={};
 +    // A pair is mutable only while the first command stays in its unsubmitted
 +    // CS chunk. Only selected state updates and separate D24/S8 transfers
@@ -2383,6 +2513,12 @@
      m_nierPending.clear();
  
      // Don't keep draw buffers alive indefinitely. This cannot be
+--- a/src/d3d11/d3d11_context_state.h
++++ b/src/d3d11/d3d11_context_state.h
+@@ -60,2 +60,3 @@
+     UINT             constantBound  = 0;
++    bool             fullRange      = false;
+   };
 --- a/src/d3d11/d3d11_device.cpp
 +++ b/src/d3d11/d3d11_device.cpp
 @@ -1,3 +1,4 @@
@@ -2959,6 +3095,34 @@
      Rc<DxvkImage>                 m_image;
      small_vector<MappedBuffer, 6> m_buffers;
      small_vector<MappedInfo, 6>   m_mapInfo;
+--- a/src/d3d11/d3d11_view.h
++++ b/src/d3d11/d3d11_view.h
+@@ -2,7 +2,16 @@
+
+ #include "d3d11_include.h"
++#include "nier_views.h"
+
+ namespace dxvk {
+
++  // acquire() publishes a permanent owner in the reservation. Borrow it
++  // only while the D3D11 wrapper that owns the reservation is alive.
++  inline const Rc<DxvkImageView>& BorrowReservedImageView(NierRenderView& reserved) {
++    if (!reserved.ready.load(std::memory_order_acquire))
++      reserved.acquire();
++    return reserved.view;
++  }
++
+   /**
+    * \brief Buffer view info
+--- a/src/d3d11/d3d11_view_dsv.h
++++ b/src/d3d11/d3d11_view_dsv.h
+@@ -49,2 +49,6 @@
+       return m_view;
++    }
++
++    DxvkImageView* GetImageViewPtr() const {
++      return m_view.ptr();
+     }
 --- a/src/d3d11/d3d11_view_rtv.cpp
 +++ b/src/d3d11/d3d11_view_rtv.cpp
 @@ -4,6 +4,7 @@
@@ -3014,25 +3178,41 @@
  
  #include "../dxvk/dxvk_device.h"
  
-@@ -48,11 +50,12 @@
+@@ -48,11 +50,23 @@
      }
      
      Rc<DxvkImageView> GetImageView() const {
 -      return m_view;
 +      if (unlikely(m_nierOtherWriter)) m_nierOtherWriter->store(true, std::memory_order_relaxed);
 +      return unlikely(m_reserved != nullptr) ? m_reserved->acquire() : m_view;
++    }
++
++    // The temporal, seed and lighting passes read through GetImageView()
++    // on bound RTVs. Borrow the pinned Rc for these reads. Value copies
++    // and command captures still acquire their own reference.
++    force_inline const Rc<DxvkImageView>& GetImageView() {
++      return GetImageViewRef();
++    }
++
++    force_inline DxvkImageView* GetImageViewPtr() const {
++      return GetImageViewRef().ptr();
      }
      
      UINT GetSampleCount() const {
 -      return UINT(m_view->image()->info().sampleCount);
-+      return UINT(GetImageView()->image()->info().sampleCount);
++      return UINT(GetImageViewPtr()->image()->info().sampleCount);
      }
  
      D3D10RenderTargetView* GetD3D10Iface() {
-@@ -76,9 +79,11 @@
+@@ -76,9 +90,16 @@
  
    private:
      
++    force_inline const Rc<DxvkImageView>& GetImageViewRef() const {
++      if (unlikely(m_nierOtherWriter)) m_nierOtherWriter->store(true, std::memory_order_relaxed);
++      return unlikely(m_reserved != nullptr) ? BorrowReservedImageView(*m_reserved) : m_view;
++    }
++
 +    std::atomic<bool>*                m_nierOtherWriter = nullptr;
      ID3D11Resource*                   m_resource;
      D3D11_RENDER_TARGET_VIEW_DESC1    m_desc;
@@ -3086,16 +3266,22 @@
  
  #include "../dxvk/dxvk_device.h"
  
-@@ -58,7 +59,7 @@
+@@ -58,7 +59,13 @@
      }
      
      Rc<DxvkImageView> GetImageView() const {
 -      return m_imageView;
 +      return unlikely(m_reserved != nullptr) ? m_reserved->acquire() : m_imageView;
++    }
++
++    force_inline DxvkImageView* GetImageViewPtr() const {
++      return unlikely(m_reserved != nullptr)
++        ? BorrowReservedImageView(*m_reserved).ptr()
++        : m_imageView.ptr();
      }
  
      D3D10ShaderResourceView* GetD3D10Iface() {
-@@ -86,6 +87,7 @@
+@@ -86,6 +93,7 @@
      D3D11_SHADER_RESOURCE_VIEW_DESC1  m_desc;
      D3D11_VK_VIEW_INFO                m_info;
      Rc<DxvkBufferView>                m_bufferView;
@@ -4646,6 +4832,36 @@
      DxvkOmAttachmentSwizzle omSwizzle         [DxvkLimits::MaxNumRenderTargets];
      DxvkOmAttachmentBlend   omBlend           [DxvkLimits::MaxNumRenderTargets];
      DxvkIlAttribute         ilAttributes      [DxvkLimits::MaxNumVertexAttributes];
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -436,7 +436,15 @@
+     if (!allocation)
+       return nullptr;
+
+-    m_pools[poolIndex] = allocation->m_nextCached;
++    auto* next = allocation->m_nextCached;
++#if defined(__GNUC__) || defined(__clang__)
++    if (next) {
++      // The next link and the allocation header occupy separate cache lines.
++      __builtin_prefetch(next, 0, 1);
++      __builtin_prefetch(&next->m_nextCached, 0, 1);
++    }
++#endif
++    m_pools[poolIndex] = next;
+     allocation->m_nextCached = nullptr;
+     return allocation;
+   }
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -841,7 +841,7 @@
+
+     std::array<DxvkResourceAllocation*, PoolCount> m_pools = { };
+
+-    DxvkResourceAllocation* allocateFromCache(
++    force_inline DxvkResourceAllocation* allocateFromCache(
+             VkDeviceSize                size);
+
+     DxvkResourceAllocation* assignCache(
 --- a/src/dxvk/shaders/dxvk_resolve_frag_f.frag
 +++ b/src/dxvk/shaders/dxvk_resolve_frag_f.frag
 @@ -23,7 +23,24 @@

@@ -1,11 +1,16 @@
 #pragma once
 #include "nier_geometry.h"
+#include <limits>
 
 namespace dxvk::nier {
 
 struct Illumination {
   struct Entry {
-    double center[3], reach, cutoff, axis[3];
+    double center[3], reach2, cutoff2, unscaledCutoff2, axis[3];
+  };
+  struct WorldBox {
+    double lo[3], hi[3];
+    bool valid;
   };
   uint32_t type=0;
   std::vector<Entry> list;
@@ -33,49 +38,100 @@ struct Illumination {
       std::memcpy(a,static_cast<const uint8_t*>(src)+off,stride);
       for (uint32_t k: {0u,1u,2u,3u,7u,8u,9u,10u,11u,12u,13u,14u,16u,17u})
         if (!(std::abs(a[k])<1e6f)) return {};
-      Entry light={{a[0],a[1],a[2]},a[3],0,{}};
+      Entry light={{a[0],a[1],a[2]},0,0,0,{}};
+      double reach=a[3];
       if (stride==48) {
         if(!(a[3]>a[11] && a[3]>.0001f && a[11]>=0))return {};
       } else {
         if(!(a[16]>.00001f && a[17]>0 && a[3]>=0 && a[3]<=1 && a[11]>=0))return {};
-        light.reach=1.0/double(a[16]);
-        light.cutoff=a[3];
+        reach=1.0/double(a[16]);
+        light.unscaledCutoff2=double(a[3])*a[3];
+        light.cutoff2=light.unscaledCutoff2*0.9999;
         for(unsigned j=0;j<3;j++)light.axis[j]=a[12+j];
       }
+      light.reach2=reach*reach*1.0001+1.0;
       result->list.push_back(light);
     }
     return result;
   }
 
-  bool outside(const Bounds& box,const Matrix& model) const {
+  static WorldBox expand(const Bounds& box,const Matrix& model) {
     // All coordinates are world coordinates after CB11. No perspective divide.
-    double lo[3],hi[3];
+    WorldBox wb{};
     for(unsigned j=0;j<3;++j) {
       auto r=model.row[j];
       double l=r[3],h=l,mag=std::abs(l);
-      for(unsigned k=0;k<3;++k) {
+      auto add=[&](unsigned k) {
         double a=double(r[k])*box.lo[k], b=double(r[k])*box.hi[k];
         l+=std::min(a,b);h+=std::max(a,b);
         mag+=std::max(std::abs(a),std::abs(b));
-      }
-      if(!(std::isfinite(l)&&std::isfinite(h)&&mag<1e6))return false;
-      const double expand=4.0+.0001*mag;
-      lo[j]=l-expand;
-      hi[j]=h+expand;
+      };
+      add(0); add(1); add(2);
+      if(!(std::isfinite(l)&&std::isfinite(h)&&mag<1e6))return wb;
+      const double padding=4.0+.0001*mag;
+      wb.lo[j]=l-padding;
+      wb.hi[j]=h+padding;
     }
-    for (const Entry& e:list) {
-      double near2=0, dot=0;
+    wb.valid=true;
+    return wb;
+  }
+
+  bool outside(const WorldBox& wb) const {
+    if (!wb.valid) return false;
+    // Process X and Y in parallel, then add Z in the original order.
+    const auto lo=_mm_loadu_pd(wb.lo), hi=_mm_loadu_pd(wb.hi);
+    auto sumXY=[](__m128d xy) {
+      return _mm_cvtsd_f64(_mm_add_sd(xy,_mm_unpackhi_pd(xy,xy)));
+    };
+    auto distance2=[&](const Entry& e) {
+#if defined(__FMA__)
+      // Keep the original accumulation where d*d + near2 can round once.
+      double near2=0;
       for (unsigned j=0;j<3;j++) {
-        const double a=e.center[j]-hi[j],b=e.center[j]-lo[j];
+        const double a=e.center[j]-wb.hi[j],b=e.center[j]-wb.lo[j];
         const double d=std::max(std::max(a,-b),0.0);
         near2+=d*d;
-        dot+=std::max(e.axis[j]*a,e.axis[j]*b);
       }
-      if (near2>e.reach*e.reach*1.0001+1.) continue;
-      if (type==2 && (dot+1.<0 || (dot+1.)*(dot+1.)<e.cutoff*e.cutoff*near2*.9999)) continue;
+      return near2;
+#else
+      const auto xy=_mm_loadu_pd(e.center);
+      // Negate after subtraction to preserve directed rounding as well.
+      const auto negB=_mm_xor_pd(_mm_sub_pd(xy,lo),_mm_set1_pd(-0.0));
+      const auto delta=_mm_max_pd(negB,_mm_sub_pd(xy,hi));
+      const auto d=_mm_max_pd(_mm_setzero_pd(),delta);
+      const double a=e.center[2]-wb.hi[2],b=e.center[2]-wb.lo[2];
+      const double z=std::max(std::max(a,-b),0.0);
+      return sumXY(_mm_mul_pd(d,d))+z*z;
+#endif
+    };
+    if (type==1) {
+      for (const Entry& e:list)
+        if (!(distance2(e)>e.reach2)) return false;
+      return true;
+    }
+    for (const Entry& e:list) {
+      const double near2=distance2(e);
+      if (near2>e.reach2) continue;
+      const auto xy=_mm_loadu_pd(e.center), axis=_mm_loadu_pd(e.axis);
+      const auto dotXY=_mm_max_pd(_mm_mul_pd(axis,_mm_sub_pd(xy,lo)),
+                                  _mm_mul_pd(axis,_mm_sub_pd(xy,hi)));
+      const double a=e.center[2]-wb.hi[2],b=e.center[2]-wb.lo[2];
+      const double dot=sumXY(dotXY)+std::max(e.axis[2]*a,e.axis[2]*b);
+      if (dot+1.0<0.0) continue;
+      const double dot2=(dot+1.0)*(dot+1.0);
+      double limit=e.cutoff2*near2;
+      // Scaling before near2 can change rounding at the cone boundary.
+      // Use the original multiplication order there to preserve strict <.
+      if (std::abs(dot2-limit)<=4*std::numeric_limits<double>::epsilon()*limit)
+        limit=e.unscaledCutoff2*near2*0.9999;
+      if (dot2<limit) continue;
       return false;
     }
     return true;
+  }
+
+  bool outside(const Bounds& box,const Matrix& model) const {
+    return outside(expand(box,model));
   }
 };
 }

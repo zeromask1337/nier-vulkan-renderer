@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 release=$(realpath -e "${1:?pass directory with clean bin/, check-gpu and licenses/}")
 stage=$(mktemp -d ../.nvr-pack.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
-p="$stage/nier-vulkan-2.4"
+p="$stage/nier-vulkan-2.5"
 mkdir -p "$p"/{packaging,bridge/{src,bin,licenses}}
 cp packaging/{run.sh,install.sh,README.md,NOTICES.md} "$p/"
 cp packaging/check-gpu.cpp "$release/check-gpu" "$p/packaging/"
@@ -19,7 +19,7 @@ python3 -B - "$p" <<'PY'
 from pathlib import Path
 import sys,zipfile
 p=Path(sys.argv[1])
-name="NieR-Vulkan-2.4-Proton.zip"
+name="NieR-Vulkan-2.5-Proton.zip"
 with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for f in sorted(p.rglob("*")):
         if f.is_dir(): continue
@@ -29,4 +29,4 @@ with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compress
         z.write(f,f.relative_to(p.parent))
 (p.parent/name).replace(Path.cwd().parent/name)
 PY
-(cd ..;sha256sum NieR-Vulkan-2.4-Proton.zip >NieR-Vulkan-2.4-SHA256SUMS)
+(cd ..;sha256sum NieR-Vulkan-2.5-Proton.zip >NieR-Vulkan-2.5-SHA256SUMS)
