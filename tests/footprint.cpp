@@ -14,6 +14,10 @@ using std::cerr;
 using std::cout;
 static void check(bool ok, const char* m){if(!ok)throw std::runtime_error(m);}
 static int run(IReplayController* r,int argc,char** arg) {
+    // The historical captures use partial resolves. For the strict default
+    // restore both full resolves before comparing skin and filter scissors.
+    const bool full=!std::strcmp(arg[argc-1],"--full-resolve");
+    if(full && --argc<13)return 1;
     auto handle=dlopen(arg[2],RTLD_NOW|RTLD_LOCAL);
     check(handle,"test layer unavailable");
     auto change=reinterpret_cast<int(*)(int,unsigned,const VkRect2D*,int*)>(dlsym(handle,"nvrSetArea"));
@@ -128,15 +132,19 @@ static int run(IReplayController* r,int argc,char** arg) {
             cout.flush();
             return changed;
         };
-        get(0,"bounded",true);
-        if(get(1,"wideResolve",false))exact=false;
+        if(full) {
+            get(1,"fullResolve",true);
+        }else{
+            get(0,"bounded",true);
+            if(get(1,"wideResolve",false))exact=false;
+        }
         get(4,"wideSkin",false);
         // The preexisting six filter scissors discard unconsumed blur tails.
         // Compare their complete image separately from the downstream result.
         auto older=get(2,"wideAll",false);
         if(stage!=1 && older)exact=false;
         if(stage<2)check(get(3,"collapsed",false)>0,"no effect in this scene");
-        check(!get(0,"restored",false),"unstable baseline");
+        check(!get(full?1:0,"restored",false),"unstable baseline");
     }
     dlclose(handle);
     return exact?0:3;

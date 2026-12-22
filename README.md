@@ -2,7 +2,7 @@
 
 Experimental Vulkan rendering and temporal upscaling for **NieR:Automata** on Linux with Steam and Proton. The project includes a DXVK patch set, Vulkan layers, shaders, a launcher and profiling tools.
 
-**Version 2.5** uses fast two-pass TAAU as the default temporal backend (fused single-pass in Native AA) alongside render-thread CPU optimizations. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
+**Version 2.6** adds strictly bit-exact High-preset / 8× MSAA optimizations (subgroup-reduced `C2` probe selection, 9 new conservative frustum culling paths with a lazy `Clip::Inside`-gated 32-triangle rigid BVH, decoupled `t12==t19` cube-sample reuse across 68 allowlisted FNV64 shader hashes, and default-on exact skin scissors with opt-in `NIER_FAST_AREA=1` partial resolves) on top of v2.5's fast two-pass TAAU backend and render-thread CPU optimizations. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
 
 ## Build from source
 

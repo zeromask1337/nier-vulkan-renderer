@@ -76,12 +76,79 @@ namespace dxvk::nier {
       return r;
     }
 
+    enum class Clip : uint8_t { Outside, Straddle, Inside };
+
     bool outside(const Bounds& b, bool depthClip, double extra = 0.0) const {
       return clip<true>(b, depthClip, extra) != 0;
     }
 
+    // Three-way frustum test for rigid BVH gating. Inside guarantees every
+    // sub-box lies strictly inside all tested planes so no leaf can reject.
+    Clip classify(const Bounds& b, bool depthClip, double extra = 0.0) const {
+      if (!(extra >= 0. && extra <= 1e6)) return Clip::Straddle;
+      auto corner = [](const float p[3]) {
+        const auto xy = _mm_castsi128_ps(_mm_loadu_si64(p));
+        return _mm_movelh_ps(xy, _mm_unpacklo_ps(_mm_load_ss(p+2), _mm_set_ss(1.f)));
+      };
+      const auto lo = corner(b.lo), hi = corner(b.hi);
+      if (_mm_movemask_ps(_mm_cmpnle_ps(lo, hi))) return Clip::Straddle;
+      const auto half = _mm_set1_ps(.5f);
+      const auto xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+      const auto pad = _mm_and_ps(xyz, _mm_set1_ps(float(extra)));
+      const auto center = _mm_mul_ps(_mm_add_ps(lo, hi), half);
+      const auto extent = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(hi, lo), half), pad);
+      constexpr float epsilon = 1.1e-4f;
+      const auto magnitude = _mm_mul_ps(_mm_add_ps(abs4(center), extent), _mm_set1_ps(epsilon));
+      const auto w = _mm_load_ps(value[3]), sw = _mm_load_ps(scale[3]);
+
+      auto reduce = [](__m128 a, __m128 b) {
+        return _mm_add_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2,0,2,0)),
+                          _mm_shuffle_ps(a, b, _MM_SHUFFLE(3,1,3,1)));
+      };
+      auto pairMinMax = [&](int i, __m128 plus, __m128 minus, __m128& outMax, __m128& outMin) {
+        const auto guard = _mm_mul_ps(_mm_add_ps(sw, _mm_load_ps(scale[i])), magnitude);
+        const auto pc = _mm_mul_ps(plus, center), pe = _mm_add_ps(_mm_mul_ps(abs4(plus), extent), guard);
+        const auto nc = _mm_mul_ps(minus, center), ne = _mm_add_ps(_mm_mul_ps(abs4(minus), extent), guard);
+        const auto pmax = _mm_add_ps(pc, pe), nmax = _mm_add_ps(nc, ne);
+        const auto pmin = _mm_sub_ps(pc, pe), nmin = _mm_sub_ps(nc, ne);
+        outMax = _mm_add_ps(_mm_movelh_ps(pmax, nmax), _mm_movehl_ps(nmax, pmax));
+        outMin = _mm_add_ps(_mm_movelh_ps(pmin, nmin), _mm_movehl_ps(nmin, pmin));
+      };
+      const auto x = _mm_load_ps(value[0]), y = _mm_load_ps(value[1]);
+      __m128 lrMax, lrMin, btMax, btMin;
+      pairMinMax(0, _mm_add_ps(w, x), _mm_sub_ps(w, x), lrMax, lrMin);
+      pairMinMax(1, _mm_add_ps(w, y), _mm_sub_ps(w, y), btMax, btMin);
+      const auto negEps = _mm_set1_ps(-2.f * epsilon);
+      const auto posEps = _mm_set1_ps( 2.f * epsilon);
+      if (_mm_movemask_ps(_mm_cmplt_ps(reduce(lrMax, btMax), negEps)))
+        return Clip::Outside;
+      bool inside = _mm_movemask_ps(_mm_cmpgt_ps(reduce(lrMin, btMin), posEps)) == 0xf;
+      if (depthClip) {
+        const auto z = _mm_load_ps(value[2]);
+        __m128 nfMax, nfMin;
+        pairMinMax(2, z, _mm_sub_ps(w, z), nfMax, nfMin);
+        if (_mm_movemask_ps(_mm_cmplt_ps(reduce(nfMax, nfMax), negEps)) & 3)
+          return Clip::Outside;
+        if (inside)
+          inside = (_mm_movemask_ps(_mm_cmpgt_ps(reduce(nfMin, nfMin), posEps)) & 3) == 3;
+      }
+      return inside ? Clip::Inside : Clip::Straddle;
+    }
+
     uint32_t outsideMask(const Bounds& b, bool depthClip, double extra = 0.0) const {
       return clip<false>(b, depthClip, extra);
+    }
+
+    // Apply the original projected size heuristic only to surviving rigid draws.
+    bool seedCandidate(const Bounds& b) const {
+      double w=value[3][3], extent[2]={};
+      for (unsigned k=0;k<3;++k) {
+        w+=value[3][k]*(b.lo[k]+b.hi[k])*.5;
+        for (unsigned l=0;l<2;++l)
+          extent[l]+=std::abs(value[l][k])*(b.hi[k]-b.lo[k])*.5;
+      }
+      double d=std::max(5.,std::abs(w));
+      return std::isfinite(w) && d<36. && extent[0]>.31*d && extent[1]>.15*d;
     }
 
   private:
@@ -200,23 +267,74 @@ namespace dxvk::nier {
   struct Wind {
     uint32_t count=0;
     double radius=0;
+    uint32_t normals12=0, normals16=0;
 
-    static Wind read(const void* data,uint32_t bytes) {
-      if (!data || !bytes || bytes%20 || bytes>32u*1024u*1024u) return {};
-      const uint8_t* src=static_cast<const uint8_t*>(data);
-      double radius2=0;
-      for (uint32_t off=0;off<bytes;off+=20){
-        uint16_t normal[3]; float offset[3];
-        std::memcpy(normal,src+off,6);
-        std::memcpy(offset,src+off+8,12);
-        double sum=0;
-        for(unsigned j=0;j<3;++j) {
-          if ((normal[j]&0x7fffu)>0x3c00u || !(std::abs(offset[j])<32))return {};
-          sum+=double(offset[j])*offset[j];
+    bool matches(uint32_t stride, size_t vertices) const {
+      return vertices && vertices == (stride==12 ? normals12 : stride==16 ? normals16 :
+                                     stride==20 ? count : 0u);
+    }
+
+    static Wind read(const void* data, uint32_t bytes) {
+      if (!data || !bytes || bytes>32u*1024u*1024u) return {};
+      const auto* src=static_cast<const uint8_t*>(data);
+      Wind result;
+      // Stride is known only at bind time. Certify each interpretation
+      // separately. Absolute half bits above one also reject NaN and Inf.
+      auto validate = [&](uint32_t stride) -> uint32_t {
+        if (bytes%stride) return 0;
+        double radius2=0;
+        for (uint32_t off=0;off<bytes;off+=stride) {
+          uint16_t normal[4];
+          std::memcpy(normal,src+off,sizeof(normal));
+          for (auto v:normal)
+            if ((v&0x7fffu)>0x3c00u) return 0;
+          if (stride==20) {
+            float offset[3];
+            std::memcpy(offset,src+off+8,sizeof(offset));
+            double sum=0;
+            for (float v:offset) {
+              if (!(std::abs(v)<32)) return 0;
+              sum+=double(v)*v;
+            }
+            radius2=std::max(radius2,sum);
+          }
         }
-        radius2=std::max(radius2,sum);
+        if (stride==20) result.radius=std::sqrt(radius2);
+        return bytes/stride;
+      };
+      result.count=validate(20);
+      result.normals12=validate(12);
+      result.normals16=validate(16);
+      return result;
+    }
+
+    static double padding(const float* wave, double turn=0.) {
+      if (!wave || !(turn>=0.)) return -1.;
+      for (unsigned j=0;j<12;++j)
+        if (!(std::abs(wave[j])<1e6f)) return -1.;
+      double factor=std::max({std::abs(wave[8]),std::abs(wave[9]),std::abs(wave[10]),.2f});
+      double motion=2.01*(std::abs(wave[0])+factor*std::abs(wave[4]));
+      double limit=.02+1.01*(turn+motion);
+      return limit<256. ? limit : -1.;
+    }
+
+    // Both programs evaluate a phase from undeformed world distance
+    // (after the billboard offset) and a second phase from UNORM COLOR.y.
+    // Bound the absolute dot terms before cancellation, including rounding.
+    static bool boundedPhase(const Bounds& b, const Matrix& model, const float* wave, double pad) {
+      if (!(pad>=0. && pad<256.) || !wave) return false;
+      double length2=0.;
+      for (unsigned j=0;j<3;++j) {
+        double sum=std::abs(model.row[j][3]);
+        for (unsigned k=0;k<3;++k)
+          sum+=std::abs(model.row[j][k])*(std::max(std::abs(b.lo[k]),std::abs(b.hi[k]))+pad);
+        length2+=sum*sum;
       }
-      return {bytes/20,std::sqrt(radius2)};
+      // Allow 1% for the float distance, dot products and phase arithmetic.
+      // The pinned driver was checked over every float in [-2^18,2^18].
+      constexpr double limit=262144./1.01;
+      return std::abs(wave[1])+std::abs(wave[2])*std::sqrt(length2)<limit &&
+             std::abs(wave[5])+std::abs(wave[6])<limit;
     }
 
     // Axis j receives dot(offset, column j) / length(row j). Bound this
@@ -238,13 +356,7 @@ namespace dxvk::nier {
       }
       for (double v:column)maxColumn=std::max(maxColumn,v);
       if(!(minRow>.01 && maxColumn<100.))return -1.;
-      for(unsigned j=0;j<11;++j)
-        if(!(std::abs(wave[j])<1e6f))return -1.;
-      double factor=std::max({std::abs(wave[8]),std::abs(wave[9]),std::abs(wave[10]),.2f});
-      double turn=radius*std::sqrt(maxColumn/minRow);
-      double motion=2.01*(std::abs(wave[0])+factor*std::abs(wave[4]));
-      double limit=.02+1.01*(turn+motion);
-      return limit<256. ? limit : -1.;
+      return padding(wave,radius*std::sqrt(maxColumn/minRow));
     }
   };
 
@@ -260,18 +372,86 @@ namespace dxvk::nier {
   };
 
   struct Mesh {
+    // Only the temporary triangle boxes are partitioned. Node zero is the
+    // range box, already tested by the caller. Children are adjacent.
+    struct Bvh {
+      static constexpr uint32_t leafSize=32, maxDepth=10;
+      struct Node {
+        Bounds box;
+        uint32_t children=0;
+      };
+      std::vector<Node> nodes;
+
+      void split(uint32_t index, Bounds* boxes, uint32_t size) {
+        auto& node=nodes[index];
+        Bounds centers;
+        for (uint32_t j=0;j<size;++j) {
+          for (unsigned k=0;k<3;++k) {
+            const auto lo=boxes[j].lo[k], hi=boxes[j].hi[k];
+            node.box.lo[k]=std::min(node.box.lo[k],lo);
+            node.box.hi[k]=std::max(node.box.hi[k],hi);
+            centers.lo[k]=std::min(centers.lo[k],lo+hi);
+            centers.hi[k]=std::max(centers.hi[k],lo+hi);
+          }
+        }
+        if (size<=leafSize) return;
+        unsigned axis=0;
+        for (unsigned k=1;k<3;++k)
+          if (centers.hi[k]-centers.lo[k]>centers.hi[axis]-centers.lo[axis]) axis=k;
+        const uint32_t half=size/2, child=nodes.size();
+        std::nth_element(boxes,boxes+half,boxes+size,[axis](const Bounds& a,const Bounds& b) {
+          return a.lo[axis]+a.hi[axis] < b.lo[axis]+b.hi[axis];
+        });
+        node.children=child;
+        nodes.resize(child+2);
+        split(child,boxes,half);
+        split(child+1,boxes+half,size-half);
+      }
+
+      bool outside(const Transform& mvp, bool z) const {
+        if (nodes.empty() || !nodes[0].children) return false;
+        // The last node is always a leaf. Probe it first to keep most
+        // visible draws without descending every level of the tree.
+        if (!mvp.outside(nodes.back().box,z)) return false;
+        uint32_t stack[maxDepth+1], top=0;
+        stack[top++]=nodes[0].children;
+        while (top) {
+          const uint32_t first=stack[--top];
+          for (uint32_t i=first;i<first+2;++i) {
+            const auto& node=nodes[i];
+            if (mvp.outside(node.box,z)) continue;
+            if (!node.children || top>=maxDepth+1) return false;
+            stack[top++]=node.children;
+          }
+        }
+        return true;
+      }
+    };
+
     struct Entry {
       uint64_t vertices;
       uint32_t first, count;
       Bounds bounds;
     };
+    struct Range : Entry {
+      explicit Range(const Entry& e) : Entry(e) { }
+      mutable std::atomic_flag building=ATOMIC_FLAG_INIT;
+      mutable std::unique_ptr<Bvh> tree;
+      mutable std::atomic<const Bvh*> published{nullptr};
+    };
+    struct BuildBudget {
+      // Spread construction across frames. Allow a larger range on its
+      // own so that a mesh over the usual budget can still get a tree.
+      static constexpr uint32_t limit=4096;
+      uint32_t remaining=limit;
+    };
     std::vector<uint8_t> indices;
     std::vector<Point> positions;
 
-    // Readers keep the returned Bounds* across insertions. Publish immutable
-    // entries once, and keep earlier tables alive for readers racing a resize.
+    // Readers keep the returned Bounds* across insertions. Publish validated
+    // ranges once, and keep earlier tables alive for readers racing a resize.
     struct Lookup {
-      struct Slot { std::atomic<const Entry*> entry{nullptr}; };
+      struct Slot { std::atomic<const Range*> entry{nullptr}; };
       size_t mask;
       std::unique_ptr<Slot[]> slots;
       std::unique_ptr<Lookup> previous;
@@ -284,18 +464,18 @@ namespace dxvk::nier {
         return (key ^ (key >> 16)) & mask;
       }
 
-      const Bounds* find(uint64_t cookie, uint32_t first, uint32_t count) const {
+      const Range* find(uint64_t cookie, uint32_t first, uint32_t count) const {
         size_t i = bucket(cookie, first, count);
         while (auto e = slots[i].entry.load(std::memory_order_acquire)) {
           if (e->first == first && e->count == count && e->vertices == cookie)
-            return &e->bounds;
+            return e;
           i = (i+1) & mask;
         }
         return nullptr;
       }
 
       // Single writer, at most half full. Slots are never overwritten.
-      void insert(const Entry* e) {
+      void insert(const Range* e) {
         size_t i = bucket(e->vertices, e->first, e->count);
         while (slots[i].entry.load(std::memory_order_relaxed))
           i = (i+1) & mask;
@@ -305,7 +485,8 @@ namespace dxvk::nier {
     std::atomic<const Lookup*> lookup{nullptr};
     std::mutex cacheMutex;
     std::unique_ptr<Lookup> table;
-    std::vector<std::unique_ptr<Entry>> cache;
+    std::vector<std::unique_ptr<Range>> cache;
+    uint32_t treeNodes=0;
 
     struct Rig {
       uint64_t vertices;
@@ -379,17 +560,65 @@ namespace dxvk::nier {
     // range against the vertex buffer identified by the full 64-bit cookie.
     const Bounds* get(const Mesh& verts, uint64_t cookie,
                       uint32_t first, uint32_t count) {
-      if (!verts.vertexCount()) return nullptr;
+      bool reused;
+      auto r=range(verts,cookie,first,count,reused);
+      return r ? &r->bounds : nullptr;
+    }
+
+    const Range* range(const Mesh& verts, uint64_t cookie,
+                       uint32_t first, uint32_t count, bool& reused) {
+      reused=false;
+      if (!cookie || !verts.vertexCount()) return nullptr;
       if (auto t = lookup.load(std::memory_order_acquire))
-        if (auto b = t->find(cookie, first, count))
-          return b;
+        if (auto r = t->find(cookie, first, count)) {
+          reused=true;
+          return r;
+        }
       return cacheBounds(verts, cookie, first, count);
+    }
+
+    // R32, zero offsets and base, immutable IB owner + full VB cookie.
+    // One writer per reused range. Racing readers can keep the draw until
+    // the complete tree is published. Never cache a visibility decision.
+    const Bvh* hierarchy(const Range& r, const Mesh& verts, BuildBudget* budget=nullptr) try {
+      const uint32_t size=r.count/3;
+      if (size<192 || size>(Bvh::leafSize<<Bvh::maxDepth)) return nullptr;
+      if (auto tree=r.published.load(std::memory_order_acquire)) return tree;
+      if (budget && budget->remaining!=BuildBudget::limit && budget->remaining<size) return nullptr;
+      if (r.building.test_and_set(std::memory_order_relaxed)) return nullptr;
+      if (!r.vertices || r.count%3 || r.first>indexBytes()/4 ||
+          r.count>indexBytes()/4-r.first || !verts.vertexCount()) return nullptr;
+      uint32_t capacity=1;
+      for (uint32_t n=Bvh::leafSize;n<size;n*=2) capacity=2*capacity+1;
+      {
+        std::lock_guard lock(cacheMutex);
+        // At most 2047 nodes per range, 65536 per IB and 768 KiB scratch.
+        if (treeNodes+capacity>65536) return nullptr;
+        treeNodes+=capacity;
+      }
+      if (budget) budget->remaining-=std::min(budget->remaining,size);
+      std::vector<Bounds> boxes(size);
+      const auto data=indexData();
+      for (uint32_t j=0;j<r.count;++j) {
+        uint32_t index;
+        std::memcpy(&index,data+4ull*(r.first+j),sizeof(index));
+        if (index>=verts.vertexCount() || !boxes[j/3].add(verts.pointAt(index))) return nullptr;
+      }
+      auto tree=std::make_unique<Bvh>();
+      tree->nodes.reserve(capacity);
+      tree->nodes.resize(1);
+      tree->split(0,boxes.data(),size);
+      r.tree=std::move(tree);
+      r.published.store(r.tree.get(),std::memory_order_release);
+      return r.tree.get();
+    } catch (const std::bad_alloc&) {
+      return nullptr;
     }
 
   private:
     // Recheck after locking so simultaneous misses never duplicate an entry.
-    const Bounds* cacheBounds(const Mesh& verts, uint64_t cookie,
-                              uint32_t first, uint32_t count) {
+    const Range* cacheBounds(const Mesh& verts, uint64_t cookie,
+                             uint32_t first, uint32_t count) {
       const auto length = indexBytes()/4;
       if (!count || count % 3 || first > length || count > length - first)
         return nullptr;
@@ -416,9 +645,9 @@ namespace dxvk::nier {
         table = std::move(next);
         lookup.store(table.get(), std::memory_order_release);
       }
-      cache.push_back(std::make_unique<Entry>(e));
+      cache.push_back(std::make_unique<Range>(e));
       table->insert(cache.back().get());
-      return &cache.back()->bounds;
+      return cache.back().get();
     }
 
   public:
@@ -555,7 +784,34 @@ namespace dxvk::nier {
     }
   };
 
-  enum class Shape : uint8_t { Unknown, Camera, CameraInstances, Cascade, CascadeInstances, Wind, Palette };
+  enum class Shape : uint8_t {
+    Unknown, Camera, CameraInstances, Cascade, CascadeInstances, Wind, Palette,
+    CascadeCutout, CascadeWind, CascadeWindInstances, CameraCutout, LitCutout,
+    LitColor, LitNormal, CameraBillboard, LitBillboard
+  };
+
+  inline bool weldShadow(const std::string& vs) {
+    return vs == "vs.a676491d1527e1c99dc67c59b9216d6a";
+  }
+
+  constexpr bool shadow(Shape s) {
+    return s==Shape::Cascade || s==Shape::CascadeInstances || s==Shape::Wind ||
+           s==Shape::Palette || s==Shape::CascadeCutout || s==Shape::CascadeWind ||
+           s==Shape::CascadeWindInstances;
+  }
+
+  constexpr bool billboard(Shape s) {
+    return s==Shape::Wind || s==Shape::CameraBillboard || s==Shape::LitBillboard;
+  }
+
+  constexpr bool simpleWind(Shape s) {
+    return s==Shape::CascadeWind || s==Shape::CascadeWindInstances;
+  }
+
+  constexpr bool instanced(Shape s) {
+    return s==Shape::CameraInstances || s==Shape::CascadeInstances ||
+           s==Shape::CascadeWindInstances || billboard(s);
+  }
 
   inline Shape identify(const std::string& vs) {
     if (vs == "vs.eac4ef0e3d9c5ac08bd55608bdfaf880" ||
@@ -569,11 +825,29 @@ namespace dxvk::nier {
       return Shape::Wind;
     if (vs == "vs.9f7d0d38d406de91d769d9ac9583f271")
       return Shape::Palette;
-    if (vs == "vs.a676491d1527e1c99dc67c59b9216d6a")
+    if (weldShadow(vs))
       return Shape::Cascade;
     if (vs == "vs.12d5ace21549ba48609bffc8545d79e6" ||
         vs == "vs.769d1b6ac7eedd271cc54fcc0890c428")
       return Shape::CascadeInstances;
+    if (vs == "vs.b033179526b6ea111a93a0a42539038a")
+      return Shape::CascadeCutout;
+    if (vs == "vs.6310e41014230f8320d5db8509c55b7c")
+      return Shape::CascadeWind;
+    if (vs == "vs.829d67bbd3a5f1bd04e39449719499e4")
+      return Shape::CascadeWindInstances;
+    if (vs == "vs.8c0eda4b867aa743adc0b745b79b46e1")
+      return Shape::CameraCutout;
+    if (vs == "vs.c2b3e39842ec65bb95b5d5f76cd2f5e4")
+      return Shape::LitCutout;
+    if (vs == "vs.9fae145235e64acc9cca84b99ae8ed5f")
+      return Shape::LitColor;
+    if (vs == "vs.a787644bcb1e83fa02a73dd36159d469")
+      return Shape::LitNormal;
+    if (vs == "vs.b430ee6cffdbff10799a694bbcf7acf2")
+      return Shape::CameraBillboard;
+    if (vs == "vs.fa4587f540fdc865510adf5801c8616d")
+      return Shape::LitBillboard;
     return Shape::Unknown;
   }
 }
