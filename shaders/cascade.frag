@@ -1,4 +1,7 @@
 #version 460
+#if defined(CASCADE_FAST) && !defined(CASCADE_PROJECTED)
+#extension GL_EXT_samplerless_texture_functions : require
+#endif
 // Screen-space shadow evaluation with fixed cascade projections.
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
@@ -53,15 +56,40 @@ float visibility(vec3 q,vec2 origin,float stepSize) {
     // two 2x2 footprints along each axis overlap or touch, so all 17 taps
     // are covered by the four gathers. Filtered corner values alone are
     // unsafe since the hardware can round a partial coverage to zero.
+#if defined(CASCADE_FAST) && !defined(CASCADE_PROJECTED)
+    // The host verified the single-level, 2048-square D32 view.
+    bool valid=stepSize==0.5/2048.0;
+#else
     ivec2 extent=textureSize(sampler2DShadow(atlas,filters[uint(testSlot)]),0);
     bool valid=all(equal(extent,ivec2(2048))) && stepSize==0.5/2048.0;
+#endif
     #define TEXELS(X,Y) textureGather(sampler2DShadow(atlas,filters[uint(testSlot)]), \
         fma(vec2(X,Y),vec2(stepSize),p),q.z)
+#if (defined(CASCADE_SAFE9) || defined(CASCADE_FAST)) && !defined(CASCADE_PROJECTED)
+    // At 0.75 the extreme footprints can have a gap. Add the middle
+    // row and column only if all four corners agree. Adjacent centers
+    // are 1.125 texels apart, covering all 17 filtered footprints.
+    bool wide=
+#ifndef CASCADE_FAST
+              all(equal(extent,ivec2(2048))) &&
+#endif
+              stepSize==0.75/2048.0 && all(lessThanEqual(abs(q),vec3(0.99)));
+    if(valid || wide){
+#else
     if(valid){
+#endif
         vec4 lo=TEXELS(-1.5,-1.5)+TEXELS(1.5,-1.5);
         vec4 hi=TEXELS(-1.5, 1.5)+TEXELS(1.5, 1.5);
         float n=dot(lo+hi,vec4(0.0625));
         if(valid && (n==0.0 || n==1.0))return 1.0-n;
+#if (defined(CASCADE_SAFE9) || defined(CASCADE_FAST)) && !defined(CASCADE_PROJECTED)
+        if(wide && (n==0.0 || n==1.0)){
+            vec4 m=TEXELS(0.0,-1.5)+TEXELS(0.0,1.5)+TEXELS(-1.5,0.0)+TEXELS(1.5,0.0)+TEXELS(0.0,0.0);
+            // All ones leave a small residual after the ordered sum and
+            // separately rounded multiply. Preserve its exact float bits.
+            if(dot(m,vec4(1))==20.0*n)return n==0.0 ? 1.0 : uintBitsToFloat(0x34400000u);
+        }
+#endif
     }
     #undef TEXELS
     // Keep comparison sampling, evaluation order, and the zero test intact.
@@ -103,7 +131,11 @@ float light(vec4 p,int i,vec2 origin) {
 }
 #endif
 void main() {
+#if defined(CASCADE_FAST) && !defined(CASCADE_PROJECTED)
+    float z=texelFetch(cameraDepth,ivec2(gl_FragCoord.xy),0).r;
+#else
     float z=texture(sampler2D(cameraDepth,filters[uint(linearSlot)]),uv).r;
+#endif
     float d=fma(z,limits.y,limits.x);
     precise vec2 xy=(d*ray.xy)*ray.zw;
     vec4 camera=vec4(xy,-d,1.0);

@@ -15,7 +15,7 @@
  #include <algorithm>
  #include "../util/util_env.h"
  
-@@ -4226,7 +4227,8 @@
+@@ -4228,7 +4229,8 @@
      auto& info = c->info();
      if (shadow ? (info.extent.width != 2048 || info.extent.height != 2048 ||
                    info.format != VK_FORMAT_R32_SFLOAT || info.sampleCount != 1)
@@ -25,7 +25,7 @@
                    (info.format != VK_FORMAT_R32_SFLOAT && info.format != VK_FORMAT_B10G11R11_UFLOAT_PACK32)))
        return false;
      unsigned n = ia.inputLayout->GetAttributeCount();
-@@ -4344,6 +4346,13 @@
+@@ -4349,6 +4351,13 @@
          std::memcpy(&matrix, camera+sizeof(matrix), sizeof(matrix));
          if (!projection.set(matrix)) return false;
          view = projection.compose(view);
@@ -39,7 +39,7 @@
        }
        bool z = !s.rs.state || s.rs.state->Desc().DepthClipEnable;
        if ((m_sectors&2u) && shadow && shadowSectors(cmd,transform,view,z,false,nullptr,nullptr))
-@@ -4672,6 +4681,27 @@
+@@ -4681,6 +4690,27 @@
      const VkDrawIndexedIndirectCommand&     draw) {
      if constexpr (!IsDeferred)
        if (m_depth.geometry) {

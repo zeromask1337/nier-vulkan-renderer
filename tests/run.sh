@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B tests/test_route.py
 python3 -B tests/test_analysis.py
 python3 -B tests/test_menu.py
 temp=$(mktemp -d)
@@ -10,11 +11,34 @@ trap 'rm -rf -- "$temp"' EXIT
 flags=(-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
        -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror
        -Isrc -Ibridge/src -I"$temp" -Ibridge/shading/src)
-for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync; do
+post=()
+geometry=()
+extra=()
+if [[ -n ${NVR_TEST_POST:-} ]]; then
+    mkdir "$temp/post-ir"
+    post=("$NVR_TEST_POST")
+    extra=(post_ir ao_math pack)
+fi
+if [[ -n ${NVR_TEST_GEOMETRY:-} ]]; then
+    geometry=("$NVR_TEST_GEOMETRY" "${NVR_TEST_R07:?supply the R07 event map}")
+fi
+for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync cascade post seed_ext "${extra[@]}"; do
     echo "Testing $test"
     "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
-    "$temp/$test"
+    case "$test" in
+        post) "$temp/$test" "${post[@]}" ;;
+        seed_ext) "$temp/$test" "${geometry[@]}" ;;
+        post_ir|ao_math) "$temp/$test" "$NVR_TEST_POST" "$temp/post-ir" ;;
+        pack) "$temp/$test" "$temp/packed" "$NVR_TEST_POST"/R{13,14,50}_BASE.spv ;;
+        *) "$temp/$test" ;;
+    esac
 done
+if (( ${#post[@]} )); then
+    for binary in "$temp"/post-ir/*.spv; do
+        spirv-val --target-env vulkan1.3 --scalar-block-layout "$binary"
+        echo "PASS spirv-val ${binary##*/}"
+    done
+fi
 for binary in "$temp"/*.spv; do
     cmp "$binary" "build/${binary##*/}"
 done

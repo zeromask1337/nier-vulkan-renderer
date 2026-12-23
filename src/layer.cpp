@@ -38,7 +38,17 @@ bool selected() {
     X(CmdBeginRenderingKHR) X(CmdEndRenderingKHR) X(CmdDrawIndexed) X(DestroyDevice) \
     X(CreateImage) X(CreateImageView) X(DestroyImage) X(DestroyImageView) \
     X(CreateSampler) X(DestroySampler) X(UpdateDescriptorSets) X(CmdBindDescriptorSets) \
-    X(CmdPushConstants) X(CmdDraw) X(QueuePresentKHR) X(CmdSetViewportWithCount)
+    X(CmdPushConstants) X(CmdDraw) X(QueuePresentKHR) X(CmdSetViewportWithCount) \
+    X(ResetCommandBuffer) X(CmdExecuteCommands) X(CmdSetViewport) X(CmdSetViewportWithCountEXT) \
+    X(CreateDescriptorPool) X(DestroyDescriptorPool) X(ResetDescriptorPool) X(FreeDescriptorSets) \
+    X(UpdateDescriptorSetWithTemplate) X(UpdateDescriptorSetWithTemplateKHR)
+// Avoid adding intercepts to the bridge's buffer hot path in modes 0 and 2.
+#define STRIP_INTERCEPT(X) X(CmdBindVertexBuffers) X(CmdBindVertexBuffers2) X(CmdBindVertexBuffers2EXT) \
+    X(BindBufferMemory) X(BindBufferMemory2) X(BindBufferMemory2KHR) X(DestroyBuffer) \
+    X(MapMemory) X(UnmapMemory) X(MapMemory2) X(MapMemory2KHR) X(UnmapMemory2) X(UnmapMemory2KHR) \
+    X(FreeMemory) X(CmdCopyBuffer2) X(CmdCopyBuffer2KHR) X(CmdCopyBuffer) X(CmdFillBuffer) \
+    X(CmdUpdateBuffer) X(CmdCopyImageToBuffer2) X(CmdCopyImageToBuffer2KHR) X(CmdCopyImageToBuffer) \
+    X(CmdCopyQueryPoolResults) X(QueueSubmit2) X(QueueSubmit2KHR)
 struct Instance {
     VkInstance instance{};
     PFN_vkGetInstanceProcAddr next{};
@@ -48,6 +58,7 @@ struct Device {
     PFN_vkGetDeviceProcAddr next{};
 #define DECLARE(name) PFN_vk##name name{};
     INTERCEPT(DECLARE)
+    STRIP_INTERCEPT(DECLARE)
 #undef DECLARE
     std::unique_ptr<Renderer> backend;
     std::unique_ptr<Motion> motion;
@@ -65,6 +76,31 @@ struct Device {
             distortionBuilt.load(),distortionFallback.load());
         if(motion)fprintf(stderr,"NVR shadow filter programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 "\n",
             motion->shadowBuilt.load(),motion->shadowDraws.load(),motion->shadowFallback.load());
+        if(motion){
+            fprintf(stderr,"NVR cascade mode=%u cascadeFastDraws=%" PRIu64 " cascadeSafe9Draws=%" PRIu64
+                " cascadeBaseDraws=%" PRIu64 " cascadeFastFallback=%" PRIu64,
+                unsigned(motion->cascadeMode),motion->cascadeFastDraws.load(),motion->cascadeSafe9Draws.load(),
+                motion->cascadeBaseDraws.load(),motion->cascadeFastFallback.load());
+            for(unsigned i=1;i<unsigned(CascadeMiss::count);++i)
+                fprintf(stderr," %s=%" PRIu64,cascadeReasons[i],motion->cascadeMiss[i].load());
+            fputc('\n',stderr);
+            if(motion->fastMode()){
+                const auto& strip=motion->cascade.strip;
+                using W=CascadeStrip::Wipe;
+                auto wiped=[&](W w){return strip.wiped[unsigned(w)].load();};
+                fprintf(stderr,"NVR cascade-strip uploads_ok=%" PRIu64 " propagated=%" PRIu64
+                    " wiped_copy=%" PRIu64 " wiped_fill=%" PRIu64 " wiped_update=%" PRIu64
+                    " wiped_img2buf=%" PRIu64 " wiped_query=%" PRIu64 " wiped_map=%" PRIu64
+                    " wiped_destroy=%" PRIu64 "\n",strip.uploadsOk.load(),strip.propagated.load(),
+                    wiped(W::copy),wiped(W::fill),wiped(W::update),wiped(W::img2buf),wiped(W::query),
+                    wiped(W::map),wiped(W::destroy));
+            }
+            const auto& post=motion->postStats;
+            fprintf(stderr,"NVR post mode=%u r50=%" PRIu64 "/%" PRIu64 " r14=%" PRIu64 "/%" PRIu64
+                " r13=%" PRIu64 "/%" PRIu64 "\n",motion->postMode,
+                post[0].draws.load(),post[0].fallback.load(),post[1].draws.load(),post[1].fallback.load(),
+                post[2].draws.load(),post[2].fallback.load());
+        }
         if(motion)fprintf(stderr,"NVR volume programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 " projected_shadow_draws=%" PRIu64 "\n",
             motion->volumeBuilt.load(),motion->volumeDraws.load(),motion->volumeFallback.load(),motion->projectorDraws.load());
         if(motion && motion->inputs.contour)
@@ -157,7 +193,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         }
 #endif
         v->backend->prepare(out[i],target,info[i]);
-        if(v->motion)v->motion->prepare(out[i],info[i]);
+        if(v->motion)v->motion->prepare(out[i],v->motion->identify(info[i]),info[i]);
     }
     return result;
 }
@@ -173,10 +209,22 @@ VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd,const VkCommandBuffer
     if(v->backend) v->backend->cancel(cmd);
     return v->BeginCommandBuffer(cmd,info);
 }
+VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cmd,VkCommandBufferResetFlags flags){
+    auto* v=lookup(cmd);
+    if(v->motion)v->motion->recording(cmd);
+    if(v->backend)v->backend->cancel(cmd);
+    return v->ResetCommandBuffer(cmd,flags);
+}
+void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer cmd,uint32_t n,const VkCommandBuffer* secondary){
+    auto* v=lookup(cmd);
+    if(v->motion)v->motion->reset(cmd);
+    v->CmdExecuteCommands(cmd,n,secondary);
+}
 #define RENDERING(suffix) \
 void VKAPI_CALL CmdBeginRendering##suffix(VkCommandBuffer cmd,const VkRenderingInfo* info) { \
     auto* v=lookup(cmd); \
     v->CmdBeginRendering##suffix(cmd,info); \
+    if(v->motion) v->motion->rendering(cmd,*info); \
     if(v->backend) v->backend->begin(cmd,*info); \
 } \
 void VKAPI_CALL CmdEndRendering##suffix(VkCommandBuffer cmd) { \
@@ -203,23 +251,35 @@ void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cmd,uint32_t count,uint32_t insta
 VkResult VKAPI_CALL CreateImage(VkDevice d,const VkImageCreateInfo* info,const VkAllocationCallbacks* a,VkImage* out){
     auto* v=lookup(d);
     auto result=v->CreateImage(d,info,a,out);
-    if(!result && v->motion)v->motion->update([&]{v->motion->inputs.image(*out,*info);});
+    if(!result && v->motion)v->motion->update([&]{
+        if(v->motion->fastMode()){
+            v->motion->cascade.strip.image(*out,*info);
+            v->motion->cascade.image(*out,*info);
+        }else v->motion->inputs.image(*out,*info);
+    });
     return result;
 }
 void VKAPI_CALL DestroyImage(VkDevice d,VkImage h,const VkAllocationCallbacks* a){
     auto* v=lookup(d);
-    if(v->motion)v->motion->update([&]{v->motion->inputs.freeImage(h);});
+    if(v->motion)v->motion->update([&]{
+        if(v->motion->fastMode())v->motion->cascade.strip.freeImage(h);
+        v->motion->inputs.freeImage(h);
+    });
     v->DestroyImage(d,h,a);
 }
 VkResult VKAPI_CALL CreateImageView(VkDevice d,const VkImageViewCreateInfo* info,const VkAllocationCallbacks* a,VkImageView* out){
     auto* v=lookup(d);
     auto result=v->CreateImageView(d,info,a,out);
-    if(!result && v->motion)v->motion->update([&]{v->motion->inputs.view(*out,*info);});
+    if(!result && v->motion)v->motion->update([&]{
+        v->motion->inputs.view(*out,*info);
+    });
     return result;
 }
 void VKAPI_CALL DestroyImageView(VkDevice d,VkImageView h,const VkAllocationCallbacks* a){
     auto* v=lookup(d);
-    if(v->motion)v->motion->update([&]{v->motion->inputs.freeView(h);});
+    if(v->motion)v->motion->update([&]{
+        v->motion->inputs.freeView(h);
+    });
     v->DestroyImageView(d,h,a);
 }
 VkResult VKAPI_CALL CreateSampler(VkDevice d,const VkSamplerCreateInfo* info,const VkAllocationCallbacks* a,VkSampler* out){
@@ -233,6 +293,38 @@ void VKAPI_CALL DestroySampler(VkDevice d,VkSampler s,const VkAllocationCallback
     if(v->motion)v->motion->release(s);
     v->DestroySampler(d,s,a);
 }
+VkResult VKAPI_CALL CreateDescriptorPool(VkDevice d,const VkDescriptorPoolCreateInfo* info,
+        const VkAllocationCallbacks* a,VkDescriptorPool* out){
+    auto* v=lookup(d);
+    auto result=v->CreateDescriptorPool(d,info,a,out);
+    if(!result && v->motion)v->motion->pool(*out,*info);
+    return result;
+}
+void VKAPI_CALL DestroyDescriptorPool(VkDevice d,VkDescriptorPool p,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->clearPool(p,true);
+    v->DestroyDescriptorPool(d,p,a);
+}
+VkResult VKAPI_CALL ResetDescriptorPool(VkDevice d,VkDescriptorPool p,VkDescriptorPoolResetFlags flags){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->clearPool(p,false);
+    return v->ResetDescriptorPool(d,p,flags);
+}
+VkResult VKAPI_CALL FreeDescriptorSets(VkDevice d,VkDescriptorPool p,uint32_t n,const VkDescriptorSet* sets){
+    auto* v=lookup(d);
+    if(v->motion)v->motion->invalidateSets(n,sets);
+    return v->FreeDescriptorSets(d,p,n,sets);
+}
+#define TEMPLATE_UPDATE(suffix) \
+void VKAPI_CALL UpdateDescriptorSetWithTemplate##suffix(VkDevice d,VkDescriptorSet set, \
+        VkDescriptorUpdateTemplate t,const void* data){ \
+    auto* v=lookup(d); \
+    if(v->motion)v->motion->invalidateSets(1,&set); \
+    v->UpdateDescriptorSetWithTemplate##suffix(d,set,t,data); \
+}
+TEMPLATE_UPDATE()
+TEMPLATE_UPDATE(KHR)
+#undef TEMPLATE_UPDATE
 void VKAPI_CALL UpdateDescriptorSets(VkDevice d,uint32_t n,const VkWriteDescriptorSet* w,uint32_t m,const VkCopyDescriptorSet* c){
     auto* v=lookup(d);
     if(v->motion)v->motion->write(n,w,m,c);
@@ -250,15 +342,146 @@ void VKAPI_CALL CmdPushConstants(VkCommandBuffer cmd,VkPipelineLayout layout,VkS
     if((stages&VK_SHADER_STAGE_FRAGMENT_BIT) && v->motion) v->motion->constants(cmd,layout,offset,size,bytes);
     v->CmdPushConstants(cmd,layout,stages,offset,size,bytes);
 }
+void VKAPI_CALL CmdSetViewport(VkCommandBuffer cmd,uint32_t first,uint32_t n,const VkViewport* vp){
+    auto* v=lookup(cmd);
+    if(v->motion)v->motion->viewport(cmd,first?0:n,vp);
+    v->CmdSetViewport(cmd,first,n,vp);
+}
+void VKAPI_CALL CmdSetViewportWithCountEXT(VkCommandBuffer cmd,uint32_t n,const VkViewport* vp){
+    auto* v=lookup(cmd);
+    if(v->motion)v->motion->viewport(cmd,n,vp);
+    v->CmdSetViewportWithCountEXT(cmd,n,vp);
+}
 void VKAPI_CALL CmdSetViewportWithCount(VkCommandBuffer cmd,unsigned n,const VkViewport* vp){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,n,vp);
     v->CmdSetViewportWithCount(cmd,n,vp);
 }
+// All hooks forward exactly once and use only already mapped staging data.
+template<class F> void stripUpdate(Device* v,F action){
+    auto* m=v->motion.get();
+    if(m && m->fastMode())m->update([&]{action(m->cascade.strip);});
+}
+void VKAPI_CALL CmdBindVertexBuffers(VkCommandBuffer cmd,uint32_t first,uint32_t n,
+        const VkBuffer* b,const VkDeviceSize* offsets){
+    auto* v=lookup(cmd);
+    if(v->motion)v->motion->vertices(cmd,{});
+    v->CmdBindVertexBuffers(cmd,first,n,b,offsets);
+}
+#define VERTEX_BUFFERS(suffix) \
+void VKAPI_CALL CmdBindVertexBuffers2##suffix(VkCommandBuffer cmd,uint32_t first,uint32_t n, \
+        const VkBuffer* b,const VkDeviceSize* offsets,const VkDeviceSize* sizes,const VkDeviceSize* strides){ \
+    auto* v=lookup(cmd); \
+    if(v->motion && v->motion->inCascadeScope()) \
+        v->motion->vertices(cmd,CascadeStrip::streams(first,n,b,offsets,sizes,strides)); \
+    v->CmdBindVertexBuffers2##suffix(cmd,first,n,b,offsets,sizes,strides); \
+}
+VERTEX_BUFFERS()
+VERTEX_BUFFERS(EXT)
+#undef VERTEX_BUFFERS
+VkResult VKAPI_CALL BindBufferMemory(VkDevice d,VkBuffer b,VkDeviceMemory m,VkDeviceSize offset){
+    auto* v=lookup(d);
+    auto result=v->BindBufferMemory(d,b,m,offset);
+    if(!result)stripUpdate(v,[&](auto& s){s.bind(b,m,offset);});
+    return result;
+}
+void VKAPI_CALL DestroyBuffer(VkDevice d,VkBuffer b,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    stripUpdate(v,[&](auto& s){s.destroy(b);});
+    v->DestroyBuffer(d,b,a);
+}
+void VKAPI_CALL FreeMemory(VkDevice d,VkDeviceMemory m,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    stripUpdate(v,[&](auto& s){s.free(m);});
+    v->FreeMemory(d,m,a);
+}
+VkResult VKAPI_CALL MapMemory(VkDevice d,VkDeviceMemory m,VkDeviceSize offset,VkDeviceSize size,
+        VkMemoryMapFlags flags,void** data){
+    auto* v=lookup(d);
+    auto result=v->MapMemory(d,m,offset,size,flags,data);
+    if(!result)stripUpdate(v,[&](auto& s){s.map(m,offset,size,*data);});
+    return result;
+}
+void VKAPI_CALL UnmapMemory(VkDevice d,VkDeviceMemory m){
+    auto* v=lookup(d);
+    stripUpdate(v,[&](auto& s){s.unmap(m);});
+    v->UnmapMemory(d,m);
+}
+#define MEMORY2(suffix) \
+VkResult VKAPI_CALL BindBufferMemory2##suffix(VkDevice d,uint32_t n,const VkBindBufferMemoryInfo* info){ \
+    auto* v=lookup(d); \
+    auto result=v->BindBufferMemory2##suffix(d,n,info); \
+    if(!result)stripUpdate(v,[&](auto& s){for(uint32_t i=0;i<n;++i) \
+        s.bind(info[i].buffer,info[i].memory,info[i].memoryOffset);}); \
+    return result; \
+} \
+VkResult VKAPI_CALL MapMemory2##suffix(VkDevice d,const VkMemoryMapInfo* info,void** data){ \
+    auto* v=lookup(d); \
+    auto result=v->MapMemory2##suffix(d,info,data); \
+    if(!result)stripUpdate(v,[&](auto& s){s.map(info->memory,info->offset,info->size,*data);}); \
+    return result; \
+} \
+VkResult VKAPI_CALL UnmapMemory2##suffix(VkDevice d,const VkMemoryUnmapInfo* info){ \
+    auto* v=lookup(d); \
+    stripUpdate(v,[&](auto& s){s.unmap(info->memory);}); \
+    return v->UnmapMemory2##suffix(d,info); \
+}
+MEMORY2()
+MEMORY2(KHR)
+#undef MEMORY2
+#define TRANSFER2(suffix) \
+void VKAPI_CALL CmdCopyBuffer2##suffix(VkCommandBuffer cmd,const VkCopyBufferInfo2* info){ \
+    auto* v=lookup(cmd); \
+    stripUpdate(v,[&](auto& s){s.copy(cmd,*info);}); \
+    v->CmdCopyBuffer2##suffix(cmd,info); \
+} \
+void VKAPI_CALL CmdCopyImageToBuffer2##suffix(VkCommandBuffer cmd,const VkCopyImageToBufferInfo2* info){ \
+    auto* v=lookup(cmd); \
+    stripUpdate(v,[&](auto& s){s.imageCopy(info->srcImage,info->dstBuffer,info->regionCount,info->pRegions);}); \
+    v->CmdCopyImageToBuffer2##suffix(cmd,info); \
+} \
+VkResult VKAPI_CALL QueueSubmit2##suffix(VkQueue q,uint32_t n,const VkSubmitInfo2* info,VkFence f){ \
+    auto* v=lookup(q); \
+    bool pending=v->motion && v->motion->cascade.strip.waiting(); \
+    if(pending)stripUpdate(v,[&](auto& s){s.submit(n,info,false);}); \
+    auto result=v->QueueSubmit2##suffix(q,n,info,f); \
+    if(pending && !result)stripUpdate(v,[&](auto& s){s.submit(n,info,true);}); \
+    return result; \
+}
+TRANSFER2()
+TRANSFER2(KHR)
+#undef TRANSFER2
+void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer cmd,VkBuffer src,VkBuffer dst,uint32_t n,const VkBufferCopy* r){
+    auto* v=lookup(cmd);
+    stripUpdate(v,[&](auto& s){s.copy(cmd,src,dst,n,r);});
+    v->CmdCopyBuffer(cmd,src,dst,n,r);
+}
+void VKAPI_CALL CmdFillBuffer(VkCommandBuffer cmd,VkBuffer b,VkDeviceSize off,VkDeviceSize n,uint32_t data){
+    auto* v=lookup(cmd);
+    stripUpdate(v,[&](auto& s){s.discard(b,off,n,CascadeStrip::Wipe::fill);});
+    v->CmdFillBuffer(cmd,b,off,n,data);
+}
+void VKAPI_CALL CmdUpdateBuffer(VkCommandBuffer cmd,VkBuffer b,VkDeviceSize off,VkDeviceSize n,const void* data){
+    auto* v=lookup(cmd);
+    stripUpdate(v,[&](auto& s){s.discard(b,off,n,CascadeStrip::Wipe::update);});
+    v->CmdUpdateBuffer(cmd,b,off,n,data);
+}
+void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cmd,VkImage src,VkImageLayout layout,VkBuffer dst,
+        uint32_t n,const VkBufferImageCopy* regions){
+    auto* v=lookup(cmd);
+    stripUpdate(v,[&](auto& s){s.imageCopy(src,dst,n,regions);});
+    v->CmdCopyImageToBuffer(cmd,src,layout,dst,n,regions);
+}
+void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer cmd,VkQueryPool pool,uint32_t first,uint32_t n,
+        VkBuffer dst,VkDeviceSize off,VkDeviceSize stride,VkQueryResultFlags flags){
+    auto* v=lookup(cmd);
+    stripUpdate(v,[&](auto& s){s.query(dst,off,n,stride,flags);});
+    v->CmdCopyQueryPoolResults(cmd,pool,first,n,dst,off,stride,flags);
+}
 void VKAPI_CALL CmdDraw(VkCommandBuffer cmd,uint32_t count,uint32_t instances,uint32_t first,uint32_t base){
     auto* v=lookup(cmd);
     Batch b{};
-    if(v->motion && count==4 && instances==1 && !first && !base)b=v->motion->select(cmd);
+    if(v->motion)b=v->motion->select(cmd,count==4 && instances==1 && !first && !base);
     if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.native);
     if(b.small){
         const auto& grid=b.grid;
@@ -403,6 +626,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
         v->next=gdpa;
 #define GET(name) v->name=(PFN_vk##name)gdpa(*out,"vk" #name);
         INTERCEPT(GET)
+        STRIP_INTERCEPT(GET)
 #undef GET
         bool quad=false;
         if(supported(parent,gpu,quad)) {
@@ -465,6 +689,7 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice d,const char* name) {
     if(!fn) return nullptr;
     MATCH(DestroyDevice)
     if(v->backend) { INTERCEPT(MATCH) }
+    if(v->motion && v->motion->fastMode()) { STRIP_INTERCEPT(MATCH) }
     return fn;
 }
 PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i,const char* name) {
@@ -478,7 +703,7 @@ PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i,const char* name)
     auto fn=parent.next(i,name);
     if(!fn) return nullptr;
     MATCH(CreateDevice) MATCH(DestroyInstance) MATCH(DestroyDevice)
-    if(parent.enabled) { INTERCEPT(MATCH) }
+    if(parent.enabled) { INTERCEPT(MATCH) STRIP_INTERCEPT(MATCH) }
     return fn;
 }
 }

@@ -10,6 +10,7 @@
 #include <emmintrin.h>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 // Immutable geometry only. All bounds are local to the current process.
@@ -205,6 +206,51 @@ namespace dxvk::nier {
         mask |= (rejected(nf, nf) & 3u) << 4;
       }
       return mask;
+    }
+  };
+
+  // The original primary gate remains the sole authority on primary selection.
+  inline double secondaryDistance(const Transform& m, const Bounds& box, unsigned count) {
+    if (count < 90 || count > 5000) return 0;
+    double w = m.value[3][3], e[2] = {};
+    for (unsigned j = 0; j < 3; j++) {
+      w += m.value[3][j] * (box.lo[j] + box.hi[j]) * .5;
+      for (unsigned i = 0; i < 2; i++)
+        e[i] += std::abs(m.value[i][j]) * (box.hi[j] - box.lo[j]) * .5;
+    }
+    const double d = std::max(5., std::abs(w));
+    return d >= 36. && d < 48. && e[0] > .20*d && e[1] > .24*d ? d : 0.;
+  }
+
+  template<class Draw>
+  struct SecondarySeeds {
+    struct Entry { double distance; Draw draw; };
+    std::array<Entry,12> items;
+    uint32_t size = 0;
+
+    // Stable top 12. Never reserve space against a primary draw.
+    void add(double distance, Draw&& draw) {
+      if (!(distance >= 36. && distance < 48.)) return;
+      unsigned i = size;
+      while (i && items[i-1].distance > distance) {
+        if (i < items.size()) items[i] = std::move(items[i-1]);
+        --i;
+      }
+      if (i < items.size()) {
+        items[i] = {distance, std::move(draw)};
+        size += size < items.size();
+      }
+    }
+
+    template<class Emit>
+    void append(unsigned draws, unsigned indices, Emit emit) {
+      for (uint32_t i = 0; i < size && draws < 36; ++i) {
+        auto& draw = items[i].draw;
+        if (indices > 148000 || draw.cmd.indexCount > 148000 - indices) continue;
+        ++draws;
+        indices += draw.cmd.indexCount;
+        emit(draw);
+      }
     }
   };
 

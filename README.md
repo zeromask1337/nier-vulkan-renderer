@@ -2,7 +2,7 @@
 
 Experimental Vulkan rendering and temporal upscaling for **NieR:Automata** on Linux with Steam and Proton. The project includes a DXVK patch set, Vulkan layers, shaders, a launcher and profiling tools.
 
-**Version 2.7** eliminates DXVK's per-frame `VK_IMAGE_LAYOUT_UNDEFINED` discard transitions on reused 8× MSAA, shadow-atlas, and 1× resolve/render targets (with delayed attachment-layout restores for 8×/atlas targets; `NIER_KEEP_LAYOUT=63` by default, opt-out `=0`) and adds a 32-entry bitwise-exact rigid transform cache with shadow-sector reuse and BVH last-leaf skip (`NIER_CPU_OPT=1` by default, opt-out `=0`), building on v2.6's strictly bit-exact 8× MSAA optimizations and v2.5's fast two-pass TAAU backend. In interleaved ABBA testing at native 2560×1440 High (unmodified 8× MSAA color, FSR Off) on a GTX 980 Ti, v2.7 lifted throughput from **129.13 → 137.44 FPS (+6.44%, 5.42× stock)** while cutting barrier time by 60.3% and Non-R32 GPU time by 0.449 ms/frame. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
+**Version 2.8** adds three guarded, bit-exact GPU optimizations enabled by default on top of v2.7: guarded `SAFE9_BOTH` cascade shadow-mask filtering with vertex-buffer relocation tracking (`NIER_CASCADE_FAST=1`, opt-out `=0`), guarded post-processing shader rewrites for `R50` LUT reuse, `R14/R15` unit-step bilateral AO blur, and `R13` batched LOD0 SSAO (`NIER_POST_OPT=11`, opt-out `=0`), and extended near rigid depth-only occluder seeds in `R07` (`NIER_SEED_EXT=1`, opt-out `=0`). In interleaved ABBA testing at native 2560×1440 High (strictly unmodified 8× MSAA color, FSR Off) on a GTX 980 Ti, v2.8 lifted throughput from **136.81 → 138.50 FPS (+1.23%, 5.46× stock; peak 145.25 FPS / 5.72× stock in Sweep #3B)**, cut `R10` cascade shadow-mask GPU time by **−31.2%** (`314.7 → 216.5 µs`), cut Non-R32 GPU time by **−0.137 ms/frame** (`7.148 → 7.011 ms`; `−0.149 ms` dense), and reduced P99 frame intervals (`8.73 → 8.61 ms`) with zero sample-shading draws (`0/355,241`) and zero new gameplay Vulkan validation diagnostics. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
 
 ## Build from source
 
@@ -59,6 +59,9 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 | `NIER_GEOMETRY_CACHE=0` | Stop keeping immutable geometry for reuse. |
 | `NIER_KEEP_LAYOUT=0` | Disable persistent render-target layout reuse and delayed 8×/atlas restores (default `63`). |
 | `NIER_CPU_OPT=0` | Disable the rigid transform cache, shadow-sector reuse, and BVH last-leaf skip (default `1`). |
+| `NIER_CASCADE_FAST=0` | Disable guarded `SAFE9_BOTH` cascade shadow-mask filtering (default `1`; `2` forces `SAFE9` without strip fast path). |
+| `NIER_POST_OPT=0` | Disable guarded `R50` LUT reuse, `R14/R15` unit-step AO blur, and `R13` batched LOD0 SSAO rewrites (default `11`). |
+| `NIER_SEED_EXT=0` | Disable extended near compact rigid depth-only occluder seeds in `R07` (default `1`). |
 
 For a complete return to the stock game, clear the NVR launcher from Steam launch options. The normal game settings remain in effect. The previous renderer can also be restored separately.
 

@@ -1,19 +1,58 @@
 #pragma once
 #include "renderer.hpp"
-#include "contour.hpp"
+#include "post.hpp"
 #include "bilateral.hpp"
+#include "cascade.hpp"
 #include <unordered_set>
 
 namespace nvr {
 // Screen-space shaders are selected by two complete SPIR-V fingerprints.
 // Each row has distinct attachment and sample requirements. In particular,
 // the single-sample cascade shader never handles the AA edge repair draw.
-enum class ScreenPass { none, velocity, cascade, projectors, volume, fogH, fogV, composite, contour };
+enum class ScreenPass { none, velocity, cascade, projectors, volume, fogH, fogV, composite, contour,
+                        lut, smooth, depthAO };
+inline unsigned postBit(ScreenPass p) {
+    switch(p){
+        case ScreenPass::lut: return post::lutBit;
+        case ScreenPass::smooth: return post::smoothBit;
+        case ScreenPass::depthAO: return post::depthBit;
+        default: return 0;
+    }
+}
+inline bool postState(const VkGraphicsPipelineCreateInfo& p,const VkPipelineRenderingCreateInfo& r) {
+    const auto& ms=*p.pMultisampleState;
+    const auto& blend=*p.pColorBlendState;
+    // DXVK expands the full component mask of R8 to RGBA. Only R is
+    // stored. Forbid blending or dynamic state that could consume alpha.
+    if(r.pNext || r.depthAttachmentFormat || r.stencilAttachmentFormat ||
+       ms.pNext || ms.flags || ms.rasterizationSamples!=VK_SAMPLE_COUNT_1_BIT ||
+       ms.sampleShadingEnable || (ms.pSampleMask && !(*ms.pSampleMask&1)) ||
+       blend.pNext || blend.flags || blend.logicOpEnable || !blend.pAttachments ||
+       blend.pAttachments->blendEnable || blend.pAttachments->colorWriteMask!=15)return false;
+    auto d=p.pDynamicState;
+    if(!d)return true;
+    if(d->pNext || d->flags || (d->dynamicStateCount && !d->pDynamicStates))return false;
+    for(unsigned i=0;i<d->dynamicStateCount;++i)switch(d->pDynamicStates[i]){
+        case VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT:
+        case VK_DYNAMIC_STATE_SAMPLE_MASK_EXT:
+        case VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT:
+        case VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT:
+        case VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT:
+        case VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT:
+        case VK_DYNAMIC_STATE_COLOR_BLEND_ADVANCED_EXT:
+        case VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT:
+        case VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT:
+        case VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT:
+        case VK_DYNAMIC_STATE_LOGIC_OP_EXT:return false;
+        default:break;
+    }
+    return true;
+}
 inline bool filterPass(ScreenPass p) {
     return p==ScreenPass::fogH || p==ScreenPass::fogV;
 }
 
-inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p) {
+inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned postMode=0) {
     constexpr auto none=ScreenPass::none;
     if(p.flags || p.renderPass || p.subpass || !p.layout || !p.pStages ||
        !p.pInputAssemblyState || p.pInputAssemblyState->topology!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
@@ -28,7 +67,8 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p) {
         return none;
     const auto target=*r->pColorAttachmentFormats;
     const bool mask=target==VK_FORMAT_R8G8B8A8_UNORM;
-    if(!mask && target!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+    const bool aoTarget=(postMode&(post::smoothBit|post::depthBit)) && target==VK_FORMAT_R8_UNORM;
+    if(!mask && !aoTarget && target!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
         return none;
     const auto samples=p.pMultisampleState->rasterizationSamples;
     const bool single=samples==VK_SAMPLE_COUNT_1_BIT;
@@ -57,10 +97,18 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p) {
            m->pNext || !m->pCode || !m->codeSize || m->codeSize%4) return none;
         const auto hash=digest(m->pCode,m->codeSize);
         if(i==0){
-            grade=!mask && single && !p.pMultisampleState->sampleShadingEnable && contour::vertex==hash.data();
+            grade=!aoTarget && !mask && single && !p.pMultisampleState->sampleShadingEnable && contour::vertex==hash.data();
             if(!grade && strcmp(hash.data(),mask?shadowVS:screenVS))return none;
+        }else if(aoTarget){
+            if(!postState(p,*r))return none;
+            if((postMode&post::smoothBit) && ao::smoothId==hash.data())return ScreenPass::smooth;
+            if((postMode&post::depthBit) && post::depthId==hash.data())return ScreenPass::depthAO;
+            return none;
         }else if(grade){
-            if(contour::fragment==hash.data())return ScreenPass::contour;
+            if(contour::fragment==hash.data()){
+                if(postMode&post::lutBit)return postState(p,*r)?ScreenPass::lut:none;
+                return ScreenPass::contour;
+            }
             return none;
         }else if(mask){
             if(single && !strcmp(hash.data(),cascadeFS))return ScreenPass::cascade;
@@ -77,12 +125,18 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p) {
 }
 
 class Motion {
-    struct Alternate { VkPipeline replacement{}; VkPipeline compact{}; VkPipelineLayout layout{}; ScreenPass pass=ScreenPass::none; };
+    struct Alternate {
+        VkPipeline replacement{},compact{};
+        VkPipelineLayout layout{};
+        ScreenPass pass=ScreenPass::none;
+        VkPipeline fast{};
+    };
     struct Bindings {
         VkPipeline original{};
         Alternate alternate{};
         VkDescriptorSet heap{};
-        int slot=-1;
+        VkDescriptorSet sources{};
+        int slot=-1,pointSlot=-1;
         bool matched=false;
         VkExtent2D matchedGrid{};
     };
@@ -92,9 +146,23 @@ class Motion {
     std::unordered_map<VkPipeline,Alternate> variants;
     std::unordered_map<VkCommandBuffer,Bindings> commands;
     std::unordered_map<VkDescriptorSet,std::unordered_map<uint32_t,VkSampler>> descriptors;
-    std::unordered_set<VkSampler> nearest,comparison,linear;
+    enum SamplerRole : unsigned {
+        nearest=1,comparison=2,linear=4,point=8,strictComparison=16,lutSampler=32,aoSampler=64
+    };
+    std::unordered_map<VkSampler,unsigned> samplers;
+    bool accepts(VkSampler s,SamplerRole role) const {
+        auto i=samplers.find(s);
+        return i!=samplers.end() && (i->second&role);
+    }
+    std::unordered_set<VkDescriptorPool> samplerPools;
     std::atomic<bool> active{true};
-    std::atomic<unsigned> tracking{0};
+    std::atomic<unsigned> tracking{0},fastPipelines{0},postTracking{0};
+    bool trackingImages() const {
+        return inCascadeScope() || (postMode && postTracking.load(std::memory_order_relaxed));
+    }
+    void leavePost(const Bindings& c){
+        if(postBit(c.alternate.pass) && --postTracking==0 && !inCascadeScope())inputs.clearSets();
+    }
 public:
     std::atomic<uint64_t> contourBuilt{},contourDraws{},contourFallback{};
     std::atomic<uint64_t> built{},failures{},velocityBuilt{},draws{},fallback{};
@@ -102,6 +170,32 @@ public:
     std::atomic<uint64_t> shadowBuilt{},shadowDraws{},shadowFallback{};
     std::atomic<bool> enabled{true};
     BilateralInputs inputs;
+    const CascadeMode cascadeMode;
+    CascadeInputs cascade{inputs};
+    const unsigned postMode;
+    struct Counts {std::atomic<uint64_t> draws{},fallback{};};
+    std::array<Counts,3> postStats{};
+    ScreenPass identify(const VkGraphicsPipelineCreateInfo& p) const {
+        // Explicit contour rendering uses the same starting shader as R50.
+        return screenPass(p,inputs.contour ? postMode&~post::lutBit : postMode);
+    }
+    std::atomic<uint64_t> cascadeFastDraws{},cascadeSafe9Draws{},cascadeBaseDraws{},cascadeFastFallback{};
+    std::array<std::atomic<uint64_t>,unsigned(CascadeMiss::count)> cascadeMiss{};
+    bool fastMode() const {return cascadeMode==CascadeMode::fast;}
+    bool inCascadeScope() const {return fastMode() && cascade.rendering.load(std::memory_order_relaxed);}
+    void rendering(VkCommandBuffer cmd,const VkRenderingInfo& r) noexcept {
+        if(fastPipelines.load(std::memory_order_relaxed))
+            update([&]{
+                if(inCascadeScope()){
+                    cascade.end(cmd);
+                    if(!trackingImages())inputs.clearSets();
+                }
+                cascade.begin(cmd,r);
+            });
+    }
+    void vertices(VkCommandBuffer cmd,CascadeStrip::Streams streams) noexcept {
+        if(inCascadeScope())update([&]{cascade.vertices(cmd,streams);});
+    }
     bool halfFog=false;
     bool compactFog=false;
     std::atomic<uint64_t> compactPasses{},compactDraws{};
@@ -116,10 +210,15 @@ public:
     }
     void recording(VkCommandBuffer cmd) noexcept {
         reset(cmd);
-        if(compactFog)update([&]{viewports.erase(cmd);});
+        if(compactFog || cascade.strip.waiting())update([&]{
+            if(cascade.strip.waiting())cascade.strip.reset(cmd);
+            if(compactFog)viewports.erase(cmd);
+        });
     }
     void viewport(VkCommandBuffer cmd,unsigned n,const VkViewport* v) noexcept {
-        if(compactFog)update([&]{
+        if(compactFog || inCascadeScope())update([&]{
+            if(fastMode())cascade.viewport(cmd,n,v);
+            if(!compactFog)return;
             if(n!=1 || !v || v->x!=0 || v->y!=-v->height ||
                !(v->width>=1 && v->width<=2560 && v->y>=1 && v->y<=1440) ||
                v->width!=float(uint32_t(v->width)) || v->y!=float(uint32_t(v->y)) ||
@@ -132,9 +231,12 @@ public:
         return pass==ScreenPass::volume ? 0u : pass==ScreenPass::fogH ? 1u : pass==ScreenPass::fogV ? 2u : 3u;
     }
     std::atomic<uint64_t> filterBuilt{},filterDraws{},filterFallback{},invalidViews{};
-    Motion(VkDevice d,Dispatch a):device(d),api(a){}
+    Motion(VkDevice d,Dispatch a):device(d),api(a),cascadeMode(nvr::cascadeMode()),postMode(post::mode()){
+        inputs.postMode=postMode;
+    }
     ~Motion(){
         for(auto& [key,v]:variants) {
+            if(v.fast)api.destroy(device,v.fast,nullptr);
             if(v.compact)api.destroy(device,v.compact,nullptr);
             api.destroy(device,v.replacement,nullptr);
         }
@@ -150,14 +252,15 @@ public:
             active=false;
         }
     }
-    void prepare(VkPipeline key,const VkGraphicsPipelineCreateInfo& model) noexcept {
+    void prepare(VkPipeline key,ScreenPass pass,const VkGraphicsPipelineCreateInfo& model) noexcept {
         if(!key)return;
-        const auto pass=screenPass(model);
         if(filterPass(pass) && !inputs.supported)return;
         std::vector<uint32_t> modified;
         Words code;
         switch(pass) {
-            case ScreenPass::cascade:    code=shaders::cascade; break;
+            case ScreenPass::cascade:
+                code=cascadeMode==CascadeMode::base ? Words(shaders::cascade) : Words(shaders::cascade_safe9);
+                break;
             case ScreenPass::projectors: code=shaders::cascade_projected; break;
             case ScreenPass::velocity:   code=shaders::motion; break;
             case ScreenPass::fogH:       code=halfFog ? Words(shaders::fog_cell_h) : Words(shaders::fog_h); break;
@@ -167,6 +270,14 @@ public:
                 if(!compactFog)return;
                 code=shaders::fog_reconstruct;
                 break;
+            case ScreenPass::lut: case ScreenPass::smooth: case ScreenPass::depthAO: {
+                const auto bit=postBit(pass);
+                if(!(postMode&bit))return;
+                const auto* m=static_cast<const VkShaderModuleCreateInfo*>(model.pStages[1].pNext);
+                if(!post::rewrite({m->pCode,m->codeSize/4},bit,modified)){++failures;return;}
+                code=modified;
+                break;
+            }
             case ScreenPass::contour: {
                 if(!inputs.contour || !inputs.supported)return;
                 const auto* m=static_cast<const VkShaderModuleCreateInfo*>(model.pStages[1].pNext);
@@ -178,7 +289,11 @@ public:
         }
         VkPipeline p=PipelineFactory(device,api).fragment(model,code);
         if(!p) {++failures;return;}
-        VkPipeline extra{};
+        VkPipeline extra{},fast{};
+        if(pass==ScreenPass::cascade && fastMode() && cascadeLayout(model)){
+            fast=PipelineFactory(device,api).fragment(model,shaders::cascade_fast);
+            if(!fast)++failures;
+        }
         if(compactFog)switch(pass) {
           case ScreenPass::volume: extra=PipelineFactory(device,api).fragment(model,shaders::volume_half);break;
           case ScreenPass::fogH: extra=PipelineFactory(device,api).fragment(model,shaders::fog_compact_h);break;
@@ -186,92 +301,168 @@ public:
           default: break;
         }
         update([&]{
-            if(variants.emplace(key,Alternate{p,extra,model.layout,pass}).second){
+            if(variants.emplace(key,Alternate{p,extra,model.layout,pass,fast}).second){
                 if(pass==ScreenPass::contour)++contourBuilt;
                 else if(filterPass(pass))++filterBuilt;
                 else if(pass==ScreenPass::volume)++volumeBuilt;
                 else if(pass==ScreenPass::velocity)++velocityBuilt;
-                else ++shadowBuilt;
+                else if(!postBit(pass))++shadowBuilt;
                 if(extra || pass==ScreenPass::composite)++ready[unit(pass)];
-                p={};extra={}; ++built;
+                if(fast)++fastPipelines;
+                p={};extra={};fast={}; ++built;
             }
         });
+        if(fast)api.destroy(device,fast,nullptr);
         if(p) api.destroy(device,p,nullptr);
         if(extra) api.destroy(device,extra,nullptr);
     }
     void forget(VkPipeline key) {
-        VkPipeline old{},extra{};
+        VkPipeline old{},extra{},fast{};
         {
             std::lock_guard lock(guard);
             auto it=variants.find(key);
             if(it==variants.end()) return;
             extra=it->second.compact;
+            fast=it->second.fast;
+            if(fast)--fastPipelines;
             if(extra || it->second.pass==ScreenPass::composite)--ready[unit(it->second.pass)];
             old=it->second.replacement;
             variants.erase(it);
             for(auto i=commands.begin();i!=commands.end();){
                 if(i->second.original!=key){++i;continue;}
-                i=commands.erase(i);--tracking;
+                leavePost(i->second);i=commands.erase(i);--tracking;
             }
         }
+        if(fast)api.destroy(device,fast,nullptr);
         if(extra)api.destroy(device,extra,nullptr);
         api.destroy(device,old,nullptr);
     }
     void sampler(VkSampler s,const VkSamplerCreateInfo& p) noexcept {
-        if(!s || p.anisotropyEnable || p.unnormalizedCoordinates ||
-           p.addressModeU!=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE ||
-           p.addressModeV!=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE) return;
-        if(inputs.contour && p.minFilter==VK_FILTER_LINEAR && p.magFilter==VK_FILTER_LINEAR &&
-           !p.compareEnable && p.minLod==0.0f && p.mipLodBias==0.0f)
-            update([&]{linear.insert(s);});
-        if(p.minFilter==VK_FILTER_NEAREST && p.magFilter==VK_FILTER_NEAREST && !p.compareEnable)
-            update([&]{nearest.insert(s);});
-        if(p.minFilter==VK_FILTER_LINEAR && p.magFilter==VK_FILTER_LINEAR &&
-           p.compareEnable && p.compareOp==VK_COMPARE_OP_GREATER &&
-           p.minLod==0.0f && p.mipLodBias==0.0f)
-            update([&]{comparison.insert(s);});
+        if(!s)return;
+        unsigned roles=postMode&post::lutBit?unsigned(lutSampler):0;
+        bool clamp=!p.anisotropyEnable && !p.unnormalizedCoordinates &&
+            p.addressModeU==VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE &&
+            p.addressModeV==VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if(clamp && p.minFilter==VK_FILTER_NEAREST && p.magFilter==VK_FILTER_NEAREST && !p.compareEnable){
+            roles|=nearest;
+            if(!p.pNext && p.minLod==0 && p.mipLodBias==0){
+                if(fastMode() && !p.flags)roles|=point;
+                if((postMode&(post::smoothBit|post::depthBit)) && !(p.flags&~VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT) &&
+                   p.addressModeW==VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE &&
+                   p.mipmapMode==VK_SAMPLER_MIPMAP_MODE_NEAREST)roles|=aoSampler;
+            }
+        }
+        if(clamp && p.minFilter==VK_FILTER_LINEAR && p.magFilter==VK_FILTER_LINEAR &&
+           p.minLod==0 && p.mipLodBias==0){
+            if(inputs.contour && !p.compareEnable)roles|=linear;
+            if(p.compareEnable && p.compareOp==VK_COMPARE_OP_GREATER){
+                roles|=comparison;
+                if(cascadeMode!=CascadeMode::base && !p.pNext && !p.flags)roles|=strictComparison;
+            }
+        }
+        if(roles)update([&]{samplers[s]=roles;});
     }
     void release(VkSampler s) noexcept {
         update([&]{
-            if(!nearest.erase(s) && !comparison.erase(s) && !linear.erase(s))return;
+            if(!samplers.erase(s))return;
             for(auto& [set,slots]:descriptors)
                 std::erase_if(slots,[&](auto& entry){return entry.second==s;});
         });
     }
+    void invalidate(VkDescriptorSet set){
+        descriptors.erase(set);
+        inputs.invalidate(set);
+        for(auto& [key,c]:commands){
+            if(c.heap==set)c.heap={};
+            if(c.sources==set)c.sources={};
+        }
+    }
+    void invalidateSets(uint32_t n,const VkDescriptorSet* sets) noexcept {
+        update([&]{for(uint32_t i=0;i<n;++i)invalidate(sets[i]);});
+    }
+    // DXVK uses one long-lived sampler heap and frequently resets unrelated
+    // image pools. Keep the heap across those resets. A concurrent reset can
+    // conservatively discard a short-lived image proof, never manufacture one.
+    void pool(VkDescriptorPool pool,const VkDescriptorPoolCreateInfo& p) noexcept {
+        for(uint32_t i=0;i<p.poolSizeCount;++i)
+            if(p.pPoolSizes[i].type==VK_DESCRIPTOR_TYPE_SAMPLER){
+                update([&]{samplerPools.insert(pool);});
+                break;
+            }
+    }
+    void clearPool(VkDescriptorPool pool,bool destroy) noexcept {
+        update([&]{
+            inputs.clearSets();
+            bool heap=destroy?samplerPools.erase(pool):samplerPools.count(pool);
+            if(heap)descriptors.clear();
+            for(auto& [key,c]:commands){
+                if(heap)c.heap={};
+                c.sources={};
+            }
+        });
+    }
     void write(unsigned n,const VkWriteDescriptorSet* data,unsigned copies,const VkCopyDescriptorSet* copy) noexcept {
-        if((inputs.contour || filterBuilt.load(std::memory_order_relaxed)) &&
-           tracking.load(std::memory_order_relaxed))
-            update([&]{inputs.write(n,data,copies);});
-        for(unsigned i=0;i<n;++i){
-            auto& w=data[i];
-            if(w.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER || w.dstBinding!=0)continue;
-            update([&]{
+        const bool bilateral=(inputs.contour || filterBuilt.load(std::memory_order_relaxed)) &&
+            tracking.load(std::memory_order_relaxed);
+        const bool images=trackingImages();
+        if(!bilateral && !images && !copies){
+            unsigned i=0;
+            while(i<n && data[i].descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER)++i;
+            if(i==n)return;
+        }
+        update([&]{
+            if(bilateral)inputs.write(n,data,copies);
+            const bool sources=images && trackingImages();
+            for(unsigned i=0;i<n;++i){
+                auto& w=data[i];
+                if(sources){
+                    if(!w.dstBinding && w.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER &&
+                       descriptors.count(w.dstSet))invalidate(w.dstSet);
+                    inputs.writeSource(w);
+                }
+                if(w.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER || w.dstBinding!=0)continue;
+                if(!w.dstSet || w.pNext || !w.descriptorCount || !w.pImageInfo){
+                    invalidate(w.dstSet);
+                    continue;
+                }
                 auto& set=descriptors[w.dstSet];
                 for(uint32_t j=0;j<w.descriptorCount;++j){
                     auto index=w.dstArrayElement+j;
-                    auto s=w.pImageInfo?w.pImageInfo[j].sampler:VK_NULL_HANDLE;
-                    if(nearest.count(s)||comparison.count(s)||linear.count(s))set[index]=s;
+                    auto s=w.pImageInfo[j].sampler;
+                    if(samplers.count(s))set[index]=s;
                     else set.erase(index);
                 }
-            });
-        }
-        if(copies)update([&]{for(unsigned i=0;i<copies;++i) descriptors.erase(copy[i].dstSet);});
+            }
+            // Vulkan applies descriptor copies after all ordinary writes.
+            for(unsigned i=0;i<copies;++i)invalidate(copy[i].dstSet);
+        });
     }
     void reset(VkCommandBuffer cmd) noexcept {
-        if(tracking.load(std::memory_order_relaxed))
-            update([&]{if(commands.erase(cmd))--tracking;});
+        if(tracking.load(std::memory_order_relaxed) || inCascadeScope())
+            update([&]{
+                auto i=commands.find(cmd);
+                if(i!=commands.end()){leavePost(i->second);commands.erase(i);--tracking;}
+                if(inCascadeScope()){
+                    cascade.end(cmd);
+                    if(!trackingImages())inputs.clearSets();
+                }
+            });
     }
     void bind(VkCommandBuffer cmd,VkPipeline p) noexcept {
         if(!built.load(std::memory_order_relaxed)) return;
         update([&]{
             auto it=variants.find(p);
             if(it==variants.end() || !enabled.load(std::memory_order_relaxed)){
-                if(commands.erase(cmd))--tracking;
-            }else{
-                if(filterPass(it->second.pass) || it->second.pass==ScreenPass::contour)inputs.take(VK_NULL_HANDLE);
-                auto [q,inserted]=commands.insert_or_assign(cmd,Bindings{p,it->second});
-                if(inserted)++tracking;
+                auto i=commands.find(cmd);
+                if(i!=commands.end()){leavePost(i->second);commands.erase(i);--tracking;}
+                return;
             }
+            if(filterPass(it->second.pass) || it->second.pass==ScreenPass::contour)inputs.take(VK_NULL_HANDLE);
+            auto [q,inserted]=commands.try_emplace(cmd);
+            if(inserted)++tracking;
+            else leavePost(q->second);
+            q->second=Bindings{p,it->second};
+            if(postBit(it->second.pass))++postTracking;
         });
     }
     void sets(VkCommandBuffer cmd,VkPipelineLayout layout,uint32_t first,uint32_t n,const VkDescriptorSet* sets) noexcept {
@@ -281,9 +472,11 @@ public:
             if(it==commands.end())return;
             auto& c=it->second;
             if(layout!=c.alternate.layout) {
-                c.heap={};c.matched=false;
+                c.heap={};c.sources={};c.matched=false;
             } else {
                 if(first==0 && n)c.heap=sets[0];
+                if((c.alternate.pass==ScreenPass::cascade || postBit(c.alternate.pass)) && first<=1 && n>1-first)
+                    c.sources=sets[1-first];
                 const bool grade=c.alternate.pass==ScreenPass::contour;
                 if((filterPass(c.alternate.pass) || grade) && first<=1 && n>1-first)
                     c.matched=inputs.take(sets[1-first],grade,&c.matchedGrid);
@@ -296,7 +489,17 @@ public:
             auto it=commands.find(cmd);
             if(it==commands.end())return;
             auto& c=it->second;
-            c.slot=-1;
+            c.slot=c.pointSlot=-1;
+            if(postBit(c.alternate.pass)){
+                const bool lut=c.alternate.pass==ScreenPass::lut;
+                if(layout!=c.alternate.layout || offset || size!=(lut?8u:4u) || !bytes)return;
+                // R50 s1/s3 are uint16 at offsets 2 and 6. AO reads t0 with s0.
+                uint16_t slots[4]{};
+                memcpy(slots,bytes,size);
+                c.slot=slots[lut?1:0];
+                if(lut)c.pointSlot=slots[3];
+                return;
+            }
             if(layout==c.alternate.layout && !offset && size==((c.alternate.pass==ScreenPass::volume || c.alternate.pass==ScreenPass::contour)?8u:4u) && bytes){
                 uint16_t slot{};
                 // The grading fragment uses the third sampler for a linear,
@@ -305,13 +508,14 @@ public:
                 memcpy(&slot,static_cast<const char*>(bytes)+at,2);
                 uint16_t color{};
                 memcpy(&color,bytes,2);
+                c.pointSlot=color;
                 if(!filterPass(c.alternate.pass) || color==slot)c.slot=slot;
             }
         });
     }
     // The pinned bridge writes the global sampler array through ordinary
     // descriptor writes and does not change a live slot until all its uses retire.
-    Batch select(VkCommandBuffer cmd) noexcept {
+    Batch select(VkCommandBuffer cmd,bool strip=true) noexcept {
         Batch result{};
         if(!tracking.load(std::memory_order_relaxed))return result;
         update([&]{
@@ -320,13 +524,66 @@ public:
             auto& c=it->second;
             auto heap=descriptors.find(c.heap);
             const auto pass=c.alternate.pass;
+            auto samplerAt=[&](int slot){
+                if(slot>=0 && heap!=descriptors.end()){
+                    auto e=heap->second.find(unsigned(slot));
+                    if(e!=heap->second.end())return e->second;
+                }
+                return VkSampler{};
+            };
+            if(const auto bit=postBit(pass)){
+                auto& stats=postStats[unsigned(pass)-unsigned(ScreenPass::lut)];
+                auto sampler=samplerAt(c.slot);
+                const bool valid=bit==post::lutBit ? accepts(sampler,lutSampler) && sampler==samplerAt(c.pointSlot)
+                                        : accepts(sampler,aoSampler);
+                if(!strip || !c.original || !c.heap || !valid || !inputs.postSources(c.sources,bit)){
+                    ++stats.fallback;
+                    return;
+                }
+                result={c.original,c.alternate.replacement,Stream::other};
+                ++stats.draws;
+                return;
+            }
+            if(!strip){
+                if(pass==ScreenPass::cascade){
+                    ++shadowFallback;
+                    ++cascadeMiss[unsigned(CascadeMiss::draw)];
+                    if(fastMode())++cascadeFastFallback;
+                }
+                return;
+            }
+            if(pass==ScreenPass::cascade){
+                auto tests=cascadeMode==CascadeMode::base?comparison:strictComparison;
+                if(!c.original || !accepts(samplerAt(c.slot),tests)){
+                    ++shadowFallback;
+                    ++cascadeMiss[unsigned(CascadeMiss::test)];
+                    if(fastMode())++cascadeFastFallback;
+                    return;
+                }
+                ++shadowDraws;
+                result={c.original,c.alternate.replacement,Stream::other};
+                if(cascadeMode==CascadeMode::base){++cascadeBaseDraws;return;}
+                if(fastMode()){
+                    const auto reason=c.alternate.fast ?
+                        cascade.check(cmd,c.sources,accepts(samplerAt(c.pointSlot),point)) : CascadeMiss::pipeline;
+                    if(reason==CascadeMiss::none){
+                        result.native=c.alternate.fast;
+                        ++cascadeFastDraws;
+                        return;
+                    }
+                    ++cascadeFastFallback;
+                    ++cascadeMiss[unsigned(reason)];
+                }
+                ++cascadeSafe9Draws;
+                return;
+            }
             const bool volume=pass==ScreenPass::volume;
-            const bool shadow=pass==ScreenPass::cascade || pass==ScreenPass::projectors;
+            const bool shadow=pass==ScreenPass::projectors;
             const bool fog=filterPass(pass);
             if(pass==ScreenPass::contour){
                 if(!c.original || !c.matched || c.slot<0 || heap==descriptors.end()) { ++contourFallback;return; }
                 auto slot=heap->second.find(unsigned(c.slot));
-                if(slot==heap->second.end() || !linear.count(slot->second)) { ++contourFallback;return; }
+                if(slot==heap->second.end() || !accepts(slot->second,linear)) { ++contourFallback;return; }
                 result={c.original,c.alternate.replacement,Stream::other};
                 ++contourDraws;
                 return;
@@ -347,8 +604,8 @@ public:
             // Velocity and shadow filters require specific hardware filtering.
             if(!volume) {
                 auto entry=heap->second.find(unsigned(c.slot));
-                auto& accepted=shadow?comparison:nearest;
-                if(entry==heap->second.end() || !accepted.count(entry->second)) { ++misses;return; }
+                auto accepted=shadow?comparison:nearest;
+                if(entry==heap->second.end() || !accepts(entry->second,accepted)) { ++misses;return; }
             }
             if(pass==ScreenPass::projectors)++projectorDraws;
             ++(fog?filterDraws:volume?volumeDraws:shadow?shadowDraws:draws);

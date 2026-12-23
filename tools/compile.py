@@ -11,7 +11,7 @@ dest = pathlib.Path(sys.argv[1]).resolve()
 dest.mkdir(parents=True, exist_ok=True)
 code = ["#pragma once", "#include <cstdint>", "namespace nvr::shaders {"]
 for name in ["rigid", "instanced", "skinned", "depth", "negative", "motion", "motion_zero",
-             "cascade", "cascade_projected", "volume", "fog_h", "fog_v", "volume_half", "fog_cell_h", "fog_cell_v", "fog_compact_h", "fog_compact_v", "fog_reconstruct", "mist", "dust", "dust_library", "dust_empty", "cutout", "cutout_skin"]:
+             "cascade", "cascade_safe9", "cascade_fast", "cascade_projected", "volume", "fog_h", "fog_v", "volume_half", "fog_cell_h", "fog_cell_v", "fog_compact_h", "fog_compact_v", "fog_reconstruct", "mist", "dust", "dust_library", "dust_empty", "cutout", "cutout_skin"]:
     target = dest / (name + ".spv")
     stage = "vert" if name in {"rigid", "instanced", "skinned"} else "frag"
     program = name.split("_")[0] if name.startswith(("motion", "cascade", "dust", "cutout", "volume", "fog", "mist")) else "depth"

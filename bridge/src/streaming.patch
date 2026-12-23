@@ -46,7 +46,7 @@
      
 --- a/src/d3d11/d3d11_context.cpp
 +++ b/src/d3d11/d3d11_context.cpp
-@@ -4083,7 +4083,7 @@
+@@ -4084,7 +4084,7 @@
      if (wind){
        const auto& aux=ia.vertexBuffers[1];
        if (!(m_shadowCull&1) || !aux.buffer || aux.offset || aux.stride!=20 ||
@@ -55,7 +55,7 @@
            layout->GetBindingCount()!=2 || n!=4 ||
            !attr(1,0,24,VK_FORMAT_R8G8B8A8_UNORM) ||
            !attr(2,1,0,VK_FORMAT_R16G16B16A16_SFLOAT) ||
-@@ -4387,7 +4387,7 @@
+@@ -4392,7 +4392,7 @@
      const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
      const auto ds=s.om.dsState ? s.om.dsState->Desc() : D3D11_DEPTH_STENCIL_DESC();
      const auto cbx=s.om.cbState ? s.om.cbState->Desc() : D3D11_BLEND_DESC1();
@@ -64,7 +64,7 @@
          (!s.om.dsState || (!ds.DepthEnable || ds.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ALL ||
            ds.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL || ds.StencilEnable)) ||
          cbx.AlphaToCoverageEnable || cbx.RenderTarget[0].BlendEnable || cbx.RenderTarget[0].LogicOpEnable) {
-@@ -4441,7 +4441,7 @@
+@@ -4450,7 +4450,7 @@
          !v.buffer->mesh || !i.buffer->mesh) return 0;
      if (s.vs->GetCommonShader()->illuminated==1 && cmd.instanceCount!=1) return 0;
      const auto& info=s.om.rtvs[0]->GetImageView()->image()->info();
@@ -73,7 +73,7 @@
        return 0;
      for (const auto& t:s.so.targets) if (t.buffer) return 0;
      if (!ia.inputLayout->GetAttributeCount() || !ia.inputLayout->GetBindingCount()) return 0;
-@@ -4623,7 +4623,7 @@
+@@ -4632,7 +4632,7 @@
      auto& cache=*i.buffer.ptr();
      uint64_t cookie=v.buffer->GetCookie();
      if (!cookie || (cache.positionCookie && cookie!=cache.positionCookie) ||
