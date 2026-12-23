@@ -220,7 +220,7 @@ index 83456e1..45395da 100644
      D3DDestructionNotifier              m_destructionNotifier;
  
 diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
-index 286575f..60cd766 100644
+index 286575f..dd94e93 100644
 --- a/src/d3d11/d3d11_context.cpp
 +++ b/src/d3d11/d3d11_context.cpp
 @@ -1,9 +1,12 @@
@@ -236,7 +236,7 @@ index 286575f..60cd766 100644
  namespace dxvk {
  
    template<typename ContextType>
-@@ -20,6 +23,33 @@ namespace dxvk {
+@@ -20,6 +23,35 @@ namespace dxvk {
      m_staging   (Device, StagingBufferSize),
      m_csFlags   (CsFlags),
      m_csChunk   (AllocCsChunk()) {
@@ -255,6 +255,8 @@ index 286575f..60cd766 100644
 +        m_seed=2;
 +        m_lighting=7;
 +        m_shadowCull=3;
++        const auto cpuOpt = env::getEnvVar("NIER_CPU_OPT");
++        m_renderOpt = cpuOpt.empty() || cpuOpt == "1";
 +        m_cullExtra=env::getEnvVar("NIER_CULL_EXTRA")!="0";
 +        m_cullBvh=env::getEnvVar("NIER_CULL_BVH")!="0";
 +        m_cullWind=m_cullExtra;
@@ -270,7 +272,7 @@ index 286575f..60cd766 100644
      // Create local allocation cache with the same properties
      // that we will use for common dynamic buffer types
      uint32_t cachedDynamic = pParent->GetOptions()->cachedDynamicResources;
-@@ -140,6 +170,7 @@ namespace dxvk {
+@@ -140,6 +172,7 @@ namespace dxvk {
        DiscardBuffer(pResource);
      } else {
        auto texture = GetCommonTexture(pResource);
@@ -278,7 +280,7 @@ index 286575f..60cd766 100644
        auto image = texture->GetImage();
  
        for (uint32_t i = 0; i < texture->CountSubresources(); i++)
-@@ -263,6 +294,8 @@ namespace dxvk {
+@@ -263,6 +296,8 @@ namespace dxvk {
      const D3D11_BOX*                        pSrcBox,
            UINT                              CopyFlags) {
      D3D10DeviceLock lock = LockContext();
@@ -287,7 +289,7 @@ index 286575f..60cd766 100644
      if (!m_nierPending.empty()) nierObserve(pSrcResource);
  
      if (!pDstResource || !pSrcResource)
-@@ -336,6 +369,8 @@ namespace dxvk {
+@@ -336,6 +371,8 @@ namespace dxvk {
            ID3D11Resource*                   pDstResource,
            ID3D11Resource*                   pSrcResource) {
      D3D10DeviceLock lock = LockContext();
@@ -296,7 +298,7 @@ index 286575f..60cd766 100644
      if (!m_nierPending.empty()) nierObserve(pSrcResource);
  
      if (!pDstResource || !pSrcResource || (pDstResource == pSrcResource))
-@@ -399,11 +434,13 @@ namespace dxvk {
+@@ -399,11 +436,13 @@ namespace dxvk {
      if (!buf || !uav)
        return;
  
@@ -310,7 +312,7 @@ index 286575f..60cd766 100644
      AddCost(GpuCostEstimate::Transfer);
  
      EmitCs([
-@@ -438,6 +475,12 @@ namespace dxvk {
+@@ -438,6 +477,12 @@ namespace dxvk {
  
      auto view  = rtv->GetImageView();
      auto color = ConvertColorValue(ColorRGBA, view->formatInfo());
@@ -323,7 +325,7 @@ index 286575f..60cd766 100644
  
      EmitCs([
        cClearValue = color,
-@@ -677,6 +720,8 @@ namespace dxvk {
+@@ -677,6 +722,8 @@ namespace dxvk {
      AddCost(GpuCostEstimate::Transfer);
  
      VkClearValue clearValue;
@@ -332,7 +334,7 @@ index 286575f..60cd766 100644
      clearValue.depthStencil.depth   = Depth;
      clearValue.depthStencil.stencil = Stencil;
  
-@@ -824,6 +869,8 @@ namespace dxvk {
+@@ -824,6 +871,8 @@ namespace dxvk {
            UINT                              SrcSubresource,
            DXGI_FORMAT                       Format) {
      D3D10DeviceLock lock = LockContext();
@@ -341,7 +343,7 @@ index 286575f..60cd766 100644
      if (!m_nierPending.empty()) nierObserve(pSrcResource);
  
      bool isSameSubresource = pDstResource   == pSrcResource
-@@ -855,6 +902,7 @@ namespace dxvk {
+@@ -855,6 +904,7 @@ namespace dxvk {
        return;
  
      D3D11CommonTexture* dstTextureInfo = GetCommonTexture(pDstResource);
@@ -349,7 +351,7 @@ index 286575f..60cd766 100644
      D3D11CommonTexture* srcTextureInfo = GetCommonTexture(pSrcResource);
  
      const DXGI_VK_FORMAT_INFO dstFormatInfo = m_parent->LookupFormat(dstDesc.Format, DXGI_VK_FORMAT_MODE_ANY);
-@@ -927,7 +975,63 @@ namespace dxvk {
+@@ -927,7 +977,63 @@ namespace dxvk {
          }
        }
  
@@ -413,7 +415,7 @@ index 286575f..60cd766 100644
          cCancel    = std::move(cancel),
          cDstImage  = dstTextureInfo->GetImage(),
          cSrcImage  = srcTextureInfo->GetImage(),
-@@ -936,7 +1040,7 @@ namespace dxvk {
+@@ -936,7 +1042,7 @@ namespace dxvk {
          cFormat    = format
        ] (DxvkContext* ctx) {
          // If the CS thread has reached a request already, run it normally.
@@ -422,7 +424,7 @@ index 286575f..60cd766 100644
            return;
  
          VkFormat format = cFormat ? cFormat : cSrcImage->info().format;
-@@ -948,9 +1052,18 @@ namespace dxvk {
+@@ -948,9 +1054,18 @@ namespace dxvk {
          region.dstOffset      = VkOffset3D { 0, 0, 0 };
          region.extent         = cDstImage->mipLevelExtent(cDstSubres.mipLevel);
  
@@ -443,7 +445,7 @@ index 286575f..60cd766 100644
      }
  
      if constexpr (!IsDeferred)
-@@ -2762,12 +2875,15 @@ namespace dxvk {
+@@ -2762,12 +2877,15 @@ namespace dxvk {
  
      auto buffer = static_cast<D3D11Buffer*>(pBuffer);
  
@@ -459,7 +461,7 @@ index 286575f..60cd766 100644
      DxvkBufferSlice slice = buffer->GetBufferSlice(BufferStartOffsetInBytes, bufferSize);
  
      CopyTiledResourceData(pTiledResource,
-@@ -3349,7 +3465,7 @@ namespace dxvk {
+@@ -3349,7 +3467,7 @@ namespace dxvk {
        for (uint32_t i = 0; i < attributeCount + bindingCount; i++)
          new (m_csData->at(i)) DxvkVertexInput(m_state.ia.inputLayout->GetInput(i));
      } else {
@@ -468,7 +470,7 @@ index 286575f..60cd766 100644
          ctx->setInputLayout(0, nullptr, 0, nullptr);
        });
      }
-@@ -3390,7 +3506,7 @@ namespace dxvk {
+@@ -3390,7 +3508,7 @@ namespace dxvk {
        iaState.setPatchVertexCount(topology - D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + 1);
      }
  
@@ -477,7 +479,7 @@ index 286575f..60cd766 100644
        ctx->setInputAssemblyState(iaState);
      });
    }
-@@ -3399,7 +3515,7 @@ namespace dxvk {
+@@ -3399,7 +3517,7 @@ namespace dxvk {
    template<typename ContextType>
    void D3D11CommonContext<ContextType>::ApplyBlendState() {
      if (m_state.om.cbState != nullptr) {
@@ -486,7 +488,7 @@ index 286575f..60cd766 100644
          cBlendState = m_state.om.cbState->GetBlendState(),
          cMsState    = m_state.om.cbState->GetMsState(m_state.om.sampleMask),
          cLoState    = m_state.om.cbState->GetLoState()
-@@ -3411,7 +3527,7 @@ namespace dxvk {
+@@ -3411,7 +3529,7 @@ namespace dxvk {
          ctx->setLogicOpState(cLoState);
        });
      } else {
@@ -495,7 +497,7 @@ index 286575f..60cd766 100644
          cSampleMask = m_state.om.sampleMask
        ] (DxvkContext* ctx) {
          DxvkBlendMode cbState = InitDefaultBlendState();
-@@ -3428,7 +3544,7 @@ namespace dxvk {
+@@ -3428,7 +3546,7 @@ namespace dxvk {
  
    template<typename ContextType>
    void D3D11CommonContext<ContextType>::ApplyBlendFactor() {
@@ -504,7 +506,7 @@ index 286575f..60cd766 100644
        cBlendConstants = DxvkBlendConstants {
          m_state.om.blendFactor[0], m_state.om.blendFactor[1],
          m_state.om.blendFactor[2], m_state.om.blendFactor[3] }
-@@ -3441,13 +3557,13 @@ namespace dxvk {
+@@ -3441,13 +3559,13 @@ namespace dxvk {
    template<typename ContextType>
    void D3D11CommonContext<ContextType>::ApplyDepthStencilState() {
      if (m_state.om.dsState != nullptr) {
@@ -520,7 +522,7 @@ index 286575f..60cd766 100644
          ctx->setDepthStencilState(InitDefaultDepthStencilState());
        });
      }
-@@ -3456,7 +3572,7 @@ namespace dxvk {
+@@ -3456,7 +3574,7 @@ namespace dxvk {
    
    template<typename ContextType>
    void D3D11CommonContext<ContextType>::ApplyStencilRef() {
@@ -529,7 +531,7 @@ index 286575f..60cd766 100644
        cStencilRef = m_state.om.stencilRef
      ] (DxvkContext* ctx) {
        ctx->setStencilReference(cStencilRef);
-@@ -3467,7 +3583,7 @@ namespace dxvk {
+@@ -3467,7 +3585,7 @@ namespace dxvk {
    template<typename ContextType>
    void D3D11CommonContext<ContextType>::ApplyRasterizerState() {
      if (m_state.rs.state != nullptr) {
@@ -538,7 +540,7 @@ index 286575f..60cd766 100644
          cState      = m_state.rs.state->GetState(),
          cDepthBias  = m_state.rs.state->GetDepthBias()
        ] (DxvkContext* ctx) {
-@@ -3475,7 +3591,7 @@ namespace dxvk {
+@@ -3475,7 +3593,7 @@ namespace dxvk {
          ctx->setDepthBias(cDepthBias);
        });
      } else {
@@ -547,7 +549,7 @@ index 286575f..60cd766 100644
          ctx->setRasterizerState(InitDefaultRasterizerState());
          ctx->setDepthBias(DxvkDepthBias());
        });
-@@ -3496,7 +3612,7 @@ namespace dxvk {
+@@ -3496,7 +3614,7 @@ namespace dxvk {
          sampleCount = 1u;
      }
  
@@ -556,7 +558,7 @@ index 286575f..60cd766 100644
        cPushConstants = DxvkBuiltInPushData(sampleCount, m_maxTessFactor)
      ] (DxvkContext* ctx) {
        ctx->pushData(VK_SHADER_STAGE_ALL_GRAPHICS,
-@@ -3550,7 +3666,7 @@ namespace dxvk {
+@@ -3550,7 +3668,7 @@ namespace dxvk {
      } else {
        // The backend can't handle a viewport count of zero,
        // so we should at least specify one empty viewport
@@ -565,7 +567,7 @@ index 286575f..60cd766 100644
          DxvkViewport viewport = { };
          ctx->setViewports(1, &viewport);
        });
-@@ -3558,11 +3674,203 @@ namespace dxvk {
+@@ -3558,11 +3676,203 @@ namespace dxvk {
    }
  
  
@@ -769,7 +771,7 @@ index 286575f..60cd766 100644
  
      // Batch consecutive draws if there are no state changes
      if (m_csDataType == D3D11CmdType::Draw) {
-@@ -3574,23 +3882,841 @@ namespace dxvk {
+@@ -3574,23 +3884,851 @@ namespace dxvk {
        }
      }
  
@@ -847,16 +849,17 @@ index 286575f..60cd766 100644
 +    struct Range { uint32_t instance, first, count; bool outside; };
 +    std::vector<Range> ranges;
 +    uint32_t active=0, hidden=0;
++    const auto key=m_renderOpt && !wind ? m_transforms.key(true) : 0;
 +    for (uint32_t j=0;j<cmd.instanceCount;++j) {
 +      nier::Matrix matrix;
 +      std::memcpy(&matrix,models+j*sizeof(matrix),sizeof(matrix));
-+      nier::Transform world;
-+      if(!world.set(matrix))return false;
-+      auto mvp=camera.compose(world);
++      nier::Transform scratch;
++      auto mvp=m_transforms.get(camera,key,primary.buffer->GetCookie(),j,matrix,scratch);
++      if (!mvp) return false;
 +      double extra=wind ? ia.vertexBuffers[1].buffer->wind.expand(*axes,matrix,wave) : 0.;
 +      if (!(extra>=0.))return false;
 +      for (auto& part:clusters->blocks) {
-+        bool outside=mvp.outside(part.bounds,z,extra);
++        bool outside=mvp->outside(part.bounds,z,extra);
 +        if (outside) {
 +          hidden+=part.count;
 +          continue;
@@ -966,6 +969,7 @@ index 286575f..60cd766 100644
 +      std::memcpy(&matrix, view, sizeof(matrix));
 +      if (!cache.view.set(matrix)) return false;
 +      cache.remember(buffer, extent);
++      if (m_renderOpt) m_transforms.renew(true);
 +    }
 +    const auto& camera = cache.view;
 +    if (wind){
@@ -1185,17 +1189,22 @@ index 286575f..60cd766 100644
 +      cache.buffer = nullptr;
 +      std::memcpy(&matrix, camera, sizeof(matrix));
 +      if (!view.set(matrix)) return false;
-+      if (shadow) cache.remember(buffer, info.extent);
++      if (shadow) {
++        cache.remember(buffer, info.extent);
++        if (m_renderOpt) m_transforms.renew(true);
++      }
 +    }
 +    // A surviving leaf in any instance keeps the entire draw. This same
 +    // decision precedes both duplicate seed selection and sector emission.
 +    auto outsideAll = [&] {
 +      const bool z = !s.rs.state || s.rs.state->Desc().DepthClipEnable;
-+      nier::Transform world;
++      const auto key=m_renderOpt && !wind ? m_transforms.key(shadow) : 0;
 +      for (uint32_t j=0;j<cmd.instanceCount;++j) {
 +        std::memcpy(&matrix,transform+j*sizeof(matrix),sizeof(matrix));
-+        if (!world.set(matrix)) return false;
-+        const auto mvp=view.compose(world);
++        nier::Transform scratch;
++        auto composed=m_transforms.get(view,key,cookie,j,matrix,scratch);
++        if (!composed) return false;
++        const auto& mvp=*composed;
 +        if (billboard) pad=ia.vertexBuffers[1].buffer->wind.expand(axes,matrix,wave);
 +        if (wind && !nier::Wind::boundedPhase(*b,matrix,wave,pad)) return false;
 +        if (m_cullBvh && !wind && reused) {
@@ -1203,7 +1212,7 @@ index 286575f..60cd766 100644
 +          if (rel==nier::Transform::Clip::Outside) continue;
 +          if (rel==nier::Transform::Clip::Straddle) {
 +            auto tree=indices.hierarchy(*range,vertices,&m_cullBudget);
-+            if (tree && tree->outside(mvp,z)) continue;
++            if (tree && tree->outside(mvp,z,m_renderOpt)) continue;
 +          }
 +        } else if (mvp.outside(*b,z,pad)) {
 +          continue;
@@ -1232,7 +1241,10 @@ index 286575f..60cd766 100644
 +      bool z = !s.rs.state || s.rs.state->Desc().DepthClipEnable;
 +      if ((m_sectors&2u) && shadow && shadowSectors(cmd,transform,view,z,false,nullptr,nullptr))
 +        return true;
-+      if (!shadow) cache.remember(buffer, info.extent);
++      if (!shadow) {
++        cache.remember(buffer, info.extent);
++        if (m_renderOpt) m_transforms.renew(false);
++      }
 +    }
 +
 +    return !shadow && outsideAll();
@@ -1614,7 +1626,7 @@ index 286575f..60cd766 100644
        auto* drawInfo = m_csChunk->pushData(m_csData, 1u);
  
        if (likely(drawInfo)) {
-@@ -3599,6 +4725,18 @@ namespace dxvk {
+@@ -3599,6 +4737,18 @@ namespace dxvk {
        }
      }
  
@@ -1633,7 +1645,7 @@ index 286575f..60cd766 100644
      EmitCsCmd<VkDrawIndexedIndirectCommand>(D3D11CmdType::DrawIndexed, 1u,
        [] (DxvkContext* ctx, const VkDrawIndexedIndirectCommand* draws, size_t count) {
          ctx->drawIndexed(count, draws);
-@@ -3632,7 +4770,8 @@ namespace dxvk {
+@@ -3632,7 +4782,8 @@ namespace dxvk {
            m_state.lazy.shadersDirty.set(ShaderStage);
        }
  
@@ -1643,7 +1655,7 @@ index 286575f..60cd766 100644
          cBuffer = std::move(buffer),
          cShader = std::move(shader)
        ] (DxvkContext* ctx) mutable {
-@@ -3641,6 +4780,10 @@ namespace dxvk {
+@@ -3641,6 +4792,10 @@ namespace dxvk {
          uint32_t slotId = D3D11ShaderResourceMapping::computeCbvBinding(ShaderStage,
            D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT);
  
@@ -1654,7 +1666,7 @@ index 286575f..60cd766 100644
          ctx->bindShader<stage>(
            Forwarder::move(cShader));
          ctx->bindUniformBuffer(stage, slotId,
-@@ -3656,7 +4799,7 @@ namespace dxvk {
+@@ -3656,7 +4811,7 @@ namespace dxvk {
  
        m_state.lazy.bindingsUsed[ShaderStage].reset();
  
@@ -1663,7 +1675,7 @@ index 286575f..60cd766 100644
          constexpr VkShaderStageFlagBits stage = GetShaderStage(ShaderStage);
  
          uint32_t slotId = D3D11ShaderResourceMapping::computeCbvBinding(ShaderStage,
-@@ -3725,7 +4868,7 @@ namespace dxvk {
+@@ -3725,7 +4880,7 @@ namespace dxvk {
          if (!m_nierPending.empty())
            nierObserve(m_state.om.rtvs[i]->GetViewInfo().pResource);
          attachments.color[i].view = m_state.om.rtvs[i]->GetImageView();
@@ -1672,7 +1684,7 @@ index 286575f..60cd766 100644
        }
      }
  
-@@ -3737,11 +4880,77 @@ namespace dxvk {
+@@ -3737,11 +4892,77 @@ namespace dxvk {
          depthBiasRepresentation.depthBiasRepresentation = FormatToDepthBiasRepresentation(m_state.om.dsv->GetViewFormat());
      }
  
@@ -1752,7 +1764,7 @@ index 286575f..60cd766 100644
        ctx->setDepthBiasRepresentation(cRepresentation);
        ctx->bindRenderTargets(Forwarder::move(cAttachments), 0u);
      });
-@@ -3776,7 +4985,7 @@ namespace dxvk {
+@@ -3776,7 +4997,7 @@ namespace dxvk {
            UINT                              Offset,
            UINT                              Stride) {
      if (pBuffer) {
@@ -1761,7 +1773,7 @@ index 286575f..60cd766 100644
          cSlotId       = Slot,
          cBufferSlice  = pBuffer->GetBufferSlice(Offset),
          cStride       = Stride
-@@ -3786,7 +4995,7 @@ namespace dxvk {
+@@ -3786,7 +5007,7 @@ namespace dxvk {
            cStride);
        });
      } else {
@@ -1770,7 +1782,7 @@ index 286575f..60cd766 100644
          cSlotId       = Slot
        ] (DxvkContext* ctx) {
          ctx->bindVertexBuffer(cSlotId, DxvkBufferSlice(), 0);
-@@ -3805,7 +5014,7 @@ namespace dxvk {
+@@ -3805,7 +5026,7 @@ namespace dxvk {
        VkDeviceSize offset = Offset;
        VkDeviceSize length = pBuffer->GetRemainingSize(Offset);
  
@@ -1779,7 +1791,7 @@ index 286575f..60cd766 100644
          cSlotId       = Slot,
          cBufferOffset = offset,
          cBufferLength = length,
-@@ -3828,7 +5037,7 @@ namespace dxvk {
+@@ -3828,7 +5049,7 @@ namespace dxvk {
        : VK_INDEX_TYPE_UINT32;
  
      if (pBuffer) {
@@ -1788,7 +1800,7 @@ index 286575f..60cd766 100644
          cBufferSlice  = pBuffer->GetBufferSlice(Offset),
          cIndexType    = indexType
        ] (DxvkContext* ctx) mutable {
-@@ -3837,7 +5046,7 @@ namespace dxvk {
+@@ -3837,7 +5058,7 @@ namespace dxvk {
            cIndexType);
        });
      } else {
@@ -1797,7 +1809,7 @@ index 286575f..60cd766 100644
          cIndexType    = indexType
        ] (DxvkContext* ctx) {
          ctx->bindIndexBuffer(DxvkBufferSlice(), cIndexType);
-@@ -3859,7 +5068,7 @@ namespace dxvk {
+@@ -3859,7 +5080,7 @@ namespace dxvk {
        VkDeviceSize offset = Offset;
        VkDeviceSize length = pBuffer->GetRemainingSize(Offset);
  
@@ -1806,7 +1818,7 @@ index 286575f..60cd766 100644
          cBufferOffset = offset,
          cBufferLength = length,
          cIndexType    = indexType
-@@ -3878,6 +5087,9 @@ namespace dxvk {
+@@ -3878,6 +5099,9 @@ namespace dxvk {
            D3D11Buffer*                      pBuffer,
            UINT                              Offset) {
      if (pBuffer) {
@@ -1816,7 +1828,7 @@ index 286575f..60cd766 100644
        EmitCs([
          cSlotId       = Slot,
          cOffset       = Offset,
-@@ -3918,7 +5130,7 @@ namespace dxvk {
+@@ -3918,7 +5142,7 @@ namespace dxvk {
      uint32_t slotId = D3D11ShaderResourceMapping::computeCbvBinding(ShaderStage, Slot);
  
      if (pBuffer) {
@@ -1825,7 +1837,7 @@ index 286575f..60cd766 100644
          cSlotId      = slotId,
          cStage       = GetShaderStage(ShaderStage),
          cBufferSlice = pBuffer->GetBufferSlice(16 * Offset, 16 * Length)
-@@ -3927,7 +5139,7 @@ namespace dxvk {
+@@ -3927,7 +5151,7 @@ namespace dxvk {
            Forwarder::move(cBufferSlice));
        });
      } else {
@@ -1834,7 +1846,7 @@ index 286575f..60cd766 100644
          cSlotId      = slotId,
          cStage       = GetShaderStage(ShaderStage)
        ] (DxvkContext* ctx) {
-@@ -3945,7 +5157,7 @@ namespace dxvk {
+@@ -3945,7 +5169,7 @@ namespace dxvk {
            UINT                              Length) {
      uint32_t slotId = D3D11ShaderResourceMapping::computeCbvBinding(ShaderStage, Slot);
  
@@ -1843,7 +1855,7 @@ index 286575f..60cd766 100644
        cSlotId = slotId,
        cStage  = GetShaderStage(ShaderStage),
        cOffset = 16u * Offset,
-@@ -3964,7 +5176,7 @@ namespace dxvk {
+@@ -3964,7 +5188,7 @@ namespace dxvk {
      uint32_t slotId = D3D11ShaderResourceMapping::computeSamplerBinding(ShaderStage, Slot);
  
      if (pSampler) {
@@ -1852,7 +1864,7 @@ index 286575f..60cd766 100644
          cSlotId   = slotId,
          cStage    = GetShaderStage(ShaderStage),
          cSampler  = pSampler->GetDXVKSampler()
-@@ -3973,7 +5185,7 @@ namespace dxvk {
+@@ -3973,7 +5197,7 @@ namespace dxvk {
            Forwarder::move(cSampler));
        });
      } else {
@@ -1861,7 +1873,7 @@ index 286575f..60cd766 100644
          cSlotId   = slotId,
          cStage    = GetShaderStage(ShaderStage)
        ] (DxvkContext* ctx) {
-@@ -3988,11 +5200,14 @@ namespace dxvk {
+@@ -3988,11 +5212,14 @@ namespace dxvk {
            D3D11ShaderType                   ShaderStage,
            UINT                              Slot,
            D3D11ShaderResourceView*          pResource) {
@@ -1877,7 +1889,7 @@ index 286575f..60cd766 100644
            cSlotId = slotId,
            cStage  = GetShaderStage(ShaderStage),
            cView   = pResource->GetImageView()
-@@ -4001,7 +5216,7 @@ namespace dxvk {
+@@ -4001,7 +5228,7 @@ namespace dxvk {
              Forwarder::move(cView));
          });
        } else {
@@ -1886,7 +1898,7 @@ index 286575f..60cd766 100644
            cSlotId = slotId,
            cStage  = GetShaderStage(ShaderStage),
            cView   = pResource->GetBufferView()
-@@ -4011,7 +5226,7 @@ namespace dxvk {
+@@ -4011,7 +5238,7 @@ namespace dxvk {
          });
        }
      } else {
@@ -1895,7 +1907,7 @@ index 286575f..60cd766 100644
          cSlotId = slotId,
          cStage  = GetShaderStage(ShaderStage)
        ] (DxvkContext* ctx) {
-@@ -4229,12 +5444,15 @@ namespace dxvk {
+@@ -4229,12 +5456,15 @@ namespace dxvk {
            VkDeviceSize                      SrcOffset,
            VkDeviceSize                      ByteCount) {
      // Clamp copy region to prevent out-of-bounds access
@@ -1911,7 +1923,7 @@ index 286575f..60cd766 100644
      AddCost(GpuCostEstimate::Transfer);
  
      ByteCount = std::min(dstLength - DstOffset, ByteCount);
-@@ -4277,6 +5495,7 @@ namespace dxvk {
+@@ -4277,6 +5507,7 @@ namespace dxvk {
            VkOffset3D                        SrcOffset,
            VkExtent3D                        SrcExtent) {
      // Image formats must be size-compatible
@@ -1919,7 +1931,7 @@ index 286575f..60cd766 100644
      auto dstFormatInfo = lookupFormatInfo(pDstTexture->GetPackedFormat());
      auto srcFormatInfo = lookupFormatInfo(pSrcTexture->GetPackedFormat());
  
-@@ -4340,7 +5559,40 @@ namespace dxvk {
+@@ -4340,7 +5571,40 @@ namespace dxvk {
      bool srcIsImage = pSrcTexture->HasImage();
  
      if (dstIsImage && srcIsImage) {
@@ -1961,7 +1973,7 @@ index 286575f..60cd766 100644
          cDstImage  = pDstTexture->GetImage(),
          cSrcImage  = pSrcTexture->GetImage(),
          cDstLayers = *pDstLayers,
-@@ -4349,6 +5601,15 @@ namespace dxvk {
+@@ -4349,6 +5613,15 @@ namespace dxvk {
          cSrcOffset = SrcOffset,
          cExtent    = SrcExtent
        ] (DxvkContext* ctx) {
@@ -1977,7 +1989,7 @@ index 286575f..60cd766 100644
          // CopyResource can only copy between different images, and
          // CopySubresourceRegion can only copy data from one single
          // subresource at a time, so this check is safe.
-@@ -4698,12 +5959,16 @@ namespace dxvk {
+@@ -4698,12 +5971,16 @@ namespace dxvk {
    void D3D11CommonContext<ContextType>::DiscardBuffer(
            ID3D11Resource*                   pResource) {
      auto buffer = static_cast<D3D11Buffer*>(pResource);
@@ -1994,7 +2006,7 @@ index 286575f..60cd766 100644
      }
    }
  
-@@ -4864,6 +6129,11 @@ namespace dxvk {
+@@ -4864,6 +6141,11 @@ namespace dxvk {
  
    template<typename ContextType>
    bool D3D11CommonContext<ContextType>::HasDirtyGraphicsBindings() {
@@ -2006,7 +2018,7 @@ index 286575f..60cd766 100644
      return (m_state.lazy.shadersDirty & m_state.lazy.shadersUsed).any(
        D3D11ShaderType::eVertex, D3D11ShaderType::eGeometry,
        D3D11ShaderType::eHull,   D3D11ShaderType::eDomain,
-@@ -5229,23 +6499,25 @@ namespace dxvk {
+@@ -5229,23 +6511,25 @@ namespace dxvk {
      auto& bindings = m_state.cbv[ShaderStage];
  
      for (uint32_t i = 0; i < NumBuffers; i++) {
@@ -2042,7 +2054,7 @@ index 286575f..60cd766 100644
      }
  
      bindings.maxCount = std::clamp(StartSlot + NumBuffers,
-@@ -5269,10 +6541,11 @@ namespace dxvk {
+@@ -5269,10 +6553,11 @@ namespace dxvk {
        UINT constantOffset;
        UINT constantCount;
        UINT constantBound;
@@ -2055,7 +2067,7 @@ index 286575f..60cd766 100644
  
          if (likely(pFirstConstant && pNumConstants)) {
            constantOffset  = pFirstConstant[i];
-@@ -5286,7 +6559,8 @@ namespace dxvk {
+@@ -5286,7 +6571,8 @@ namespace dxvk {
              : constantCount;
          } else {
            constantOffset  = 0;
@@ -2065,7 +2077,7 @@ index 286575f..60cd766 100644
          }
        } else {
          constantOffset  = 0;
-@@ -5294,7 +6568,12 @@ namespace dxvk {
+@@ -5294,7 +6580,12 @@ namespace dxvk {
          constantBound   = 0;
        }
  
@@ -2079,7 +2091,7 @@ index 286575f..60cd766 100644
        if (bindings.buffers[StartSlot + i].buffer != newBuffer) {
          bindings.buffers[StartSlot + i].buffer = newBuffer;
          bindings.buffers[StartSlot + i].constantOffset = constantOffset;
-@@ -5617,6 +6896,20 @@ namespace dxvk {
+@@ -5617,6 +6908,20 @@ namespace dxvk {
      const void*                             pSrcData) {
      constexpr uint32_t MaxDirectUpdateSize = 64u;
  
@@ -2100,7 +2112,7 @@ index 286575f..60cd766 100644
      DxvkBufferSlice bufferSlice = pDstBuffer->GetBufferSlice(Offset, Length);
  
      if (Length <= MaxDirectUpdateSize && !((Offset | Length) & 0x3)) {
-@@ -5707,6 +7000,18 @@ namespace dxvk {
+@@ -5707,6 +7012,18 @@ namespace dxvk {
      if (!util::isBlockAligned(offset, extent, formatInfo->blockSize, mipExtent))
        return;
  
@@ -2119,7 +2131,7 @@ index 286575f..60cd766 100644
      auto stagingSlice = AllocStagingBuffer(util::computeImageDataSize(packedFormat, extent));
  
      util::packImageData(stagingSlice.mapPtr(0),
-@@ -5891,24 +7196,25 @@ namespace dxvk {
+@@ -5891,24 +7208,25 @@ namespace dxvk {
            UINT                              NumViews,
            ID3D11RenderTargetView* const*    ppRenderTargetViews,
            ID3D11DepthStencilView*           pDepthStencilView) {
@@ -2150,7 +2162,7 @@ index 286575f..60cd766 100644
  
          if (refView != nullptr) {
            // Render target views must all have the same sample count,
-@@ -5923,8 +7229,6 @@ namespace dxvk {
+@@ -5923,8 +7241,6 @@ namespace dxvk {
              return false;
  
            // Color targets must all be the same size
@@ -2160,18 +2172,19 @@ index 286575f..60cd766 100644
             || curExtent.height != rtvExtent.height)
              return false;
 diff --git a/src/d3d11/d3d11_context.h b/src/d3d11/d3d11_context.h
-index 83ea520..2f1d28d 100644
+index 83ea520..a42a6bc 100644
 --- a/src/d3d11/d3d11_context.h
 +++ b/src/d3d11/d3d11_context.h
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  #pragma once
  
  #include <algorithm>
 +#include "nier_retire.h"
++#include "nier_transform_cache.h"
  #include <type_traits>
  #include <vector>
  
-@@ -787,6 +788,47 @@ namespace dxvk {
+@@ -787,6 +789,47 @@ namespace dxvk {
  
      Rc<DxvkDevice>              m_device;
  
@@ -2219,7 +2232,7 @@ index 83ea520..2f1d28d 100644
      // A queued resolve can become redundant before the CS thread executes
      // it. Forget candidates on any potential consumer or state boundary.
      struct NierPendingResolve {
-@@ -805,6 +847,149 @@ namespace dxvk {
+@@ -805,6 +848,152 @@ namespace dxvk {
      }
  
      bool nierBound(ID3D11Resource* resource) const;
@@ -2252,6 +2265,9 @@ index 83ea520..2f1d28d 100644
 +        height = size.height;
 +      }
 +    } m_sceneCamera[2];
++
++    nier::TransformCache m_transforms;
++    bool m_renderOpt = false;
 +
 +    bool nierCull(const VkDrawIndexedIndirectCommand& cmd);
 +
@@ -2369,7 +2385,7 @@ index 83ea520..2f1d28d 100644
      D3D11ContextState           m_state;
      UINT                        m_flags;
  
-@@ -1219,14 +1404,25 @@ namespace dxvk {
+@@ -1219,14 +1408,25 @@ namespace dxvk {
  
      static DxvkBlendMode InitDefaultBlendState();
  
@@ -2396,7 +2412,7 @@ index 83ea520..2f1d28d 100644
          GetTypedContext()->EmitCsChunk(std::move(m_csChunk));
          m_csChunk = AllocCsChunk();
  
-@@ -1239,10 +1435,18 @@ namespace dxvk {
+@@ -1239,10 +1439,18 @@ namespace dxvk {
  
      template<typename M, bool AllowFlush = true, typename Cmd>
      void EmitCsCmd(D3D11CmdType type, size_t count, Cmd&& command) {
@@ -2415,7 +2431,7 @@ index 83ea520..2f1d28d 100644
          GetTypedContext()->EmitCsChunk(std::move(m_csChunk));
          m_csChunk = AllocCsChunk();
  
-@@ -1256,10 +1460,15 @@ namespace dxvk {
+@@ -1256,10 +1464,15 @@ namespace dxvk {
      }
  
      void FlushCsChunk() {
@@ -3512,8 +3528,48 @@ index bec1a71..5ff245d 100644
      ID3D11Resource*                   m_resource;
      D3D11_UNORDERED_ACCESS_VIEW_DESC1 m_desc;
      D3D11_VK_VIEW_INFO                m_info;
+diff --git a/src/dxvk/dxvk_barrier.cpp b/src/dxvk/dxvk_barrier.cpp
+index 7d5b073..3a8158f 100644
+--- a/src/dxvk/dxvk_barrier.cpp
++++ b/src/dxvk/dxvk_barrier.cpp
+@@ -456,7 +456,8 @@ namespace dxvk {
+
+
+   void DxvkBarrierBatch::addImageBarrier(
+-    const VkImageMemoryBarrier2&      barrier) {
++    const VkImageMemoryBarrier2&      barrier,
++          bool                        retain) {
+     if (unlikely(barrier.dstAccessMask & vk::AccessHostMask)) {
+       m_hostSrcStages |= barrier.srcStageMask & vk::StageDeviceMask;
+       m_hostDstAccess |= barrier.dstAccessMask & vk::AccessHostMask;
+@@ -464,7 +465,7 @@ namespace dxvk {
+
+     if (barrier.oldLayout != barrier.newLayout
+      || barrier.srcQueueFamilyIndex != barrier.dstQueueFamilyIndex
+-     || m_keepImageBarriers) {
++     || m_keepImageBarriers || retain) {
+       auto& entry = m_imageBarriers.emplace_back(barrier);
+
+       entry.srcStageMask &= vk::StageDeviceMask;
+diff --git a/src/dxvk/dxvk_barrier.h b/src/dxvk/dxvk_barrier.h
+index 95653ed..520374f 100644
+--- a/src/dxvk/dxvk_barrier.h
++++ b/src/dxvk/dxvk_barrier.h
+@@ -321,9 +321,11 @@ namespace dxvk {
+      * if no queue family ownership transfer or layout transition
+      * happens.
+      * \param [in] barrier Memory barrier
++     * \param [in] retain Keep an image barrier even for equal layouts
+      */
+     void addImageBarrier(
+-      const VkImageMemoryBarrier2&      barrier);
++      const VkImageMemoryBarrier2&      barrier,
++            bool                        retain = false);
+
+     /**
+      * \brief Flushes batched memory barriers
 diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
-index 4f0ec79..4cae027 100644
+index 4f0ec79..c8366e6 100644
 --- a/src/dxvk/dxvk_context.cpp
 +++ b/src/dxvk/dxvk_context.cpp
 @@ -12,6 +12,8 @@
@@ -3525,7 +3581,15 @@ index 4f0ec79..4cae027 100644
  namespace dxvk {
    
    DxvkContext::DxvkContext(const Rc<DxvkDevice>& device)
-@@ -35,7 +37,24 @@ namespace dxvk {
+@@ -26,6 +28,7 @@ namespace dxvk {
+     m_descriptorWorker(device),
+     m_implicitResolves(device) {
+     if (env::getEnvVar("SteamAppId") == "524220" && env::getExeName() == "NieRAutomata.exe") {
++      m_nvrLayout = nvr_sync::layoutMask(env::getEnvVar("NIER_KEEP_LAYOUT"));
+       auto mode = env::getEnvVar("NIER_RESOLVE");
+       if (mode == "reuse" || mode == "copy" || mode == "control" || mode == "queue") {
+         m_nierMode = mode == "queue" ? 3 : mode == "copy" ? 2 : mode == "reuse" ? 1 : 0;
+@@ -35,7 +38,24 @@ namespace dxvk {
            auto filters = env::getEnvVar("NIER_FILTERS");
            if (filters == "2" || filters == "1" || filters == "0") {
              m_lightMode = filters[0] - '0';
@@ -3551,10 +3615,15 @@ index 4f0ec79..4cae027 100644
              Logger::info(str::format("NieR filters enabled=", m_lightMode));
            }
          }
-@@ -132,12 +151,36 @@ namespace dxvk {
+@@ -103 +123,2 @@ DxvkContext::~DxvkContext() {
++    nvrLogSync();
+   }
+@@ -132,12 +153,38 @@ namespace dxvk {
  
  
    void DxvkContext::endFrame() {
++    if (unlikely(m_nvrLayout && !(++m_nvrFrames % 300u)))
++      nvrLogSync();
 +    m_fxExpect=nullptr;
 +    m_fxDest=nullptr;
 +    m_fxLast=nullptr;
@@ -3590,7 +3659,7 @@ index 4f0ec79..4cae027 100644
            Logger::info(str::format("NieR filter frame=", m_nierFrame, " mode=",m_lightMode,
              " draws=", m_lightDraws, " direct=", m_lightDirect, " saved=", m_lightSaved,
              " mismatches=", m_lightMismatch));
-@@ -155,6 +198,8 @@ namespace dxvk {
+@@ -155,6 +202,8 @@ namespace dxvk {
          }
  #endif
        }
@@ -3599,7 +3668,7 @@ index 4f0ec79..4cae027 100644
        m_nierResolved.clear();
        m_nierAttempts = m_nierHits = m_nierCopies = m_nierCancelled = 0u;
        m_nierFrame++;
-@@ -254,6 +299,11 @@ namespace dxvk {
+@@ -254,6 +303,11 @@ namespace dxvk {
      const Rc<DxvkImageView>&    srcView,
      const VkOffset3D*           srcOffsets,
            VkFilter              filter) {
@@ -3611,7 +3680,7 @@ index 4f0ec79..4cae027 100644
      this->spillRenderPass(true);
  
      auto mapping = util::resolveSrcComponentMapping(
-@@ -389,6 +439,40 @@ namespace dxvk {
+@@ -389,6 +443,40 @@ namespace dxvk {
            VkImageAspectFlags    clearAspects,
            VkClearValue          clearValue,
            VkImageAspectFlags    discardAspects) {
@@ -3652,7 +3721,7 @@ index 4f0ec79..4cae027 100644
      // Make sure the color components are ordered correctly
      if (clearAspects & VK_IMAGE_ASPECT_COLOR_BIT) {
        clearValue.color = util::swizzleClearColor(clearValue.color,
-@@ -444,6 +528,9 @@ namespace dxvk {
+@@ -444,6 +532,9 @@ namespace dxvk {
            VkExtent3D            extent,
            VkImageAspectFlags    aspect,
            VkClearValue          value) {
@@ -3662,7 +3731,7 @@ index 4f0ec79..4cae027 100644
      imageView->image()->nierInvalidate();
      const VkImageUsageFlags viewUsage = imageView->info().usage;
  
-@@ -542,6 +629,8 @@ namespace dxvk {
+@@ -542,6 +633,8 @@ namespace dxvk {
            VkDeviceSize          rowAlignment,
            VkDeviceSize          sliceAlignment,
            VkFormat              srcFormat) {
@@ -3671,7 +3740,7 @@ index 4f0ec79..4cae027 100644
      bool useFb = !formatsAreCopyCompatible(dstImage->info().format, srcFormat)
                || dstImage->info().sampleCount != VK_SAMPLE_COUNT_1_BIT;
  
-@@ -564,6 +653,9 @@ namespace dxvk {
+@@ -564,6 +657,9 @@ namespace dxvk {
            VkImageSubresourceLayers srcSubresource,
            VkOffset3D            srcOffset,
            VkExtent3D            extent) {
@@ -3681,7 +3750,7 @@ index 4f0ec79..4cae027 100644
      this->spillRenderPass(true);
  
      if (this->copyImageClear(dstImage, dstSubresource, dstOffset, extent, srcImage, srcSubresource))
-@@ -601,6 +693,8 @@ namespace dxvk {
+@@ -601,6 +697,8 @@ namespace dxvk {
            VkOffset3D            dstOffset,
            VkOffset3D            srcOffset,
            VkExtent3D            extent) {
@@ -3690,7 +3759,7 @@ index 4f0ec79..4cae027 100644
      VkOffset3D loOvl = {
        std::max(dstOffset.x, srcOffset.x),
        std::max(dstOffset.y, srcOffset.y),
-@@ -672,6 +766,7 @@ namespace dxvk {
+@@ -672,6 +770,7 @@ namespace dxvk {
            VkImageSubresourceLayers srcSubresource,
            VkOffset3D            srcOffset,
            VkExtent3D            srcExtent) {
@@ -3698,7 +3767,7 @@ index 4f0ec79..4cae027 100644
      bool useFb = !formatsAreCopyCompatible(srcImage->info().format, dstFormat);
  
      if (useFb) {
-@@ -836,6 +931,8 @@ namespace dxvk {
+@@ -836,6 +935,8 @@ namespace dxvk {
  
    void DxvkContext::discardImage(
      const Rc<DxvkImage>&          image) {
@@ -3707,7 +3776,7 @@ index 4f0ec79..4cae027 100644
      image->nierInvalidate();
      VkImageUsageFlags imageUsage = image->info().usage;
  
-@@ -894,24 +991,224 @@ namespace dxvk {
+@@ -894,24 +995,224 @@ namespace dxvk {
    }
    
    
@@ -3937,7 +4006,7 @@ index 4f0ec79..4cae027 100644
        // The single-channel pass binds depth but neither tests nor writes it.
        auto& ds = m_state.dyn.depthStencilState;
        if (!rt.depth.view || ds.depthTest() || ds.stencilTest()
-@@ -935,16 +1232,20 @@ namespace dxvk {
+@@ -935,16 +1236,20 @@ namespace dxvk {
      const auto& sc = m_state.vp.scissorRects[0];
      if (info.extent.width != 2560u || info.extent.height != 1440u
       || info.numLayers != 1u || info.mipLevels != 1u || info.shared
@@ -3963,7 +4032,7 @@ index 4f0ec79..4cae027 100644
      else if (!mask && fs == "fs.08fcc5766574337bef8b1dfabe0bf083") slot = 1u;
      else if (mask && fs == "fs.59db27c4a64244b629f909a07379853e") slot = 2u;
      else return false;
-@@ -967,9 +1268,73 @@ namespace dxvk {
+@@ -967,9 +1272,73 @@ namespace dxvk {
        DxvkRenderTargets restore = rt;
        DxvkRenderTargets single;
        single.color[0].view = f.output;
@@ -4037,7 +4106,7 @@ index 4f0ec79..4cae027 100644
        this->bindRenderTargets(std::move(restore), 0u);
        f.outVersion = f.output->image()->nierVersion();
        m_lightDirect++;
-@@ -1150,6 +1515,8 @@ namespace dxvk {
+@@ -1150,6 +1519,8 @@ namespace dxvk {
    void DxvkContext::initImage(
      const Rc<DxvkImage>&            image,
            VkImageLayout             initialLayout) {
@@ -4046,7 +4115,18 @@ index 4f0ec79..4cae027 100644
      VkImageSubresourceRange subresources = image->getAvailableSubresources();
  
      if (initialLayout == VK_IMAGE_LAYOUT_PREINITIALIZED) {
-@@ -1409,6 +1776,8 @@ namespace dxvk {
+@@ -1385,6 +1756,10 @@ namespace dxvk {
+     const Rc<DxvkPagedResource>&    resource,
+           VkImageLayout             layout) {
+     spillRenderPass(true);
++    // Finish delayed restores while we still own the images. Otherwise
++    // endCurrentCommands could overwrite an explicit release layout.
++    if (unlikely(!m_nvrHeld.empty()))
++      nvrRestoreHeld();
+
+     DxvkResourceAccess access;
+     access.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+@@ -1409,6 +1784,8 @@ namespace dxvk {
    void DxvkContext::generateMipmaps(
      const Rc<DxvkImageView>&        imageView,
            VkFilter                  filter) {
@@ -4055,7 +4135,7 @@ index 4f0ec79..4cae027 100644
      if (imageView->info().mipCount <= 1)
        return;
      
-@@ -1521,6 +1890,8 @@ namespace dxvk {
+@@ -1521,6 +1898,8 @@ namespace dxvk {
      const Rc<DxvkImage>&            image,
            Rc<DxvkResourceAllocation>&& slice,
            VkImageLayout             layout) {
@@ -4064,7 +4144,7 @@ index 4f0ec79..4cae027 100644
      invalidateImageWithUsage(image, std::move(slice), DxvkImageUsageInfo(), layout);
    }
  
-@@ -1530,6 +1901,8 @@ namespace dxvk {
+@@ -1530,6 +1909,8 @@ namespace dxvk {
            Rc<DxvkResourceAllocation>&& slice,
      const DxvkImageUsageInfo&       usageInfo,
            VkImageLayout             layout) {
@@ -4073,7 +4153,19 @@ index 4f0ec79..4cae027 100644
      VkImageUsageFlags usage = image->info().usage;
  
      // Invalidate active image descriptors
-@@ -1738,6 +2111,8 @@ namespace dxvk {
+@@ -1595,6 +1976,11 @@ namespace dxvk {
+     }
+
+     image->resetTracking();
++
++    // A replacement may already have an InitBarriers transition (or
++    // an Exec relocation copy). Never hoist another acquire ahead of it.
++    if (unlikely(m_nvrLayout && (m_nvrLayout & nvrTarget(*image))))
++      m_cmd->track<DxvkPagedResource>(image.ptr(), DxvkAccess::Write);
+   }
+
+
+@@ -1738,6 +2124,8 @@ namespace dxvk {
    void DxvkContext::drawGeneric(
            uint32_t                  count,
      const T*                        draws) {
@@ -4082,7 +4174,7 @@ index 4f0ec79..4cae027 100644
      if (this->commitGraphicsState<Indexed, false>()) {
        if (count == 1u) {
          // Most common case, just emit a single draw
-@@ -1950,6 +2325,62 @@ namespace dxvk {
+@@ -1950,6 +2338,62 @@ namespace dxvk {
    }
  
  
@@ -4145,7 +4237,7 @@ index 4f0ec79..4cae027 100644
    void DxvkContext::resolveImage(
      const Rc<DxvkImage>&            dstImage,
      const Rc<DxvkImage>&            srcImage,
-@@ -1957,8 +2388,28 @@ namespace dxvk {
+@@ -1957,8 +2401,28 @@ namespace dxvk {
            VkFormat                  format,
            VkResolveModeFlagBits     mode,
            VkResolveModeFlagBits     stencilMode) {
@@ -4174,7 +4266,7 @@ index 4f0ec79..4cae027 100644
      // Normalize resolve modes to available subresources
      VkImageAspectFlags aspects = region.srcSubresource.aspectMask
                                 & region.dstSubresource.aspectMask;
-@@ -1970,6 +2421,32 @@ namespace dxvk {
+@@ -1970,6 +2434,32 @@ namespace dxvk {
      if (!mode && !stencilMode)
        return;
  
@@ -4207,7 +4299,7 @@ index 4f0ec79..4cae027 100644
      // Check whether the given resolve modes are supported for render pass resolves
      bool useFb = false;
  
-@@ -2059,7 +2536,8 @@ namespace dxvk {
+@@ -2059,7 +2549,8 @@ namespace dxvk {
        };
        bool cache = m_nierMode >= 0 && format != VK_FORMAT_UNDEFINED
          && (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R32_SFLOAT
@@ -4217,7 +4309,7 @@ index 4f0ec79..4cae027 100644
          && aspects == VK_IMAGE_ASPECT_COLOR_BIT && mode == VK_RESOLVE_MODE_AVERAGE_BIT
          && !stencilMode && srcImage->info().sampleCount > VK_SAMPLE_COUNT_1_BIT
          && dstImage->info().sampleCount == VK_SAMPLE_COUNT_1_BIT
-@@ -2076,11 +2554,11 @@ namespace dxvk {
+@@ -2076,11 +2567,11 @@ namespace dxvk {
            " source=", srcImage->nierVersion(), " dest=", dstImage->nierVersion(),
            " usage=", dstImage->info().usage, " before=",m_nierResolved.size()));
  #endif
@@ -4231,7 +4323,7 @@ index 4f0ec79..4cae027 100644
          cache = false;
        Rc<DxvkImage> equivalent;
        if (cache && m_nierMode) {
-@@ -2104,6 +2582,16 @@ namespace dxvk {
+@@ -2104,6 +2595,16 @@ namespace dxvk {
          this->copyImage(dstImage, region.dstSubresource, region.dstOffset,
            equivalent, region.dstSubresource, region.dstOffset, region.extent);
          m_nierCopies++;
@@ -4248,7 +4340,7 @@ index 4f0ec79..4cae027 100644
        } else {
          this->resolveImageRp(dstImage, srcImage,
            region, format, mode, stencilMode, true);
-@@ -2120,6 +2608,7 @@ namespace dxvk {
+@@ -2120,6 +2621,7 @@ namespace dxvk {
      const VkImageSubresourceRange&  dstSubresources,
            VkImageLayout             srcLayout,
            VkImageLayout             dstLayout) {
@@ -4256,7 +4348,16 @@ index 4f0ec79..4cae027 100644
      this->spillRenderPass(false);
  
      if (srcLayout != dstLayout) {
-@@ -2330,6 +2819,22 @@ namespace dxvk {
+@@ -2262,7 +2764,7 @@ namespace dxvk {
+     DxvkCmdBuffer cmdBuffer = prepareOutOfOrderTransfer(DxvkCmdBuffer::InitBuffer,
+       accessBatch.size(), accessBatch.data());
+
+-    syncResources(cmdBuffer, accessBatch.size(), accessBatch.data(), false);
++    syncResources(cmdBuffer, accessBatch.size(), accessBatch.data(), false, true);
+
+     // Execute clears
+     for (size_t i = 0u; i < count; i++) {
+@@ -2330,6 +2832,22 @@ namespace dxvk {
          m_cmd->cmdClearAttachments(cmdBuffer, 1, &clearInfo, 1, &clearRect);
        }
  
@@ -4279,7 +4380,7 @@ index 4f0ec79..4cae027 100644
        m_cmd->cmdEndRendering(cmdBuffer);
  
        if (unlikely(m_features.test(DxvkContextFeature::DebugUtils)))
-@@ -2867,6 +3372,8 @@ namespace dxvk {
+@@ -2867,6 +3385,8 @@ namespace dxvk {
            VkDeviceSize              sourceOffset,
            VkDeviceSize              subresourceAlignment,
            VkFormat                  format) {
@@ -4288,7 +4389,7 @@ index 4f0ec79..4cae027 100644
      // Always use framebuffer path for depth-stencil images since we know
      // they are writeable and can't use Vulkan transfer queues. Stencil
      // data is interleaved and needs to be decoded manually anyway.
-@@ -5198,15 +5705,36 @@ namespace dxvk {
+@@ -5198,15 +5718,36 @@ namespace dxvk {
        ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
        : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
  
@@ -4325,12 +4426,12 @@ index 4f0ec79..4cae027 100644
 +    small_vector<DxvkResourceAccess, 2u> accessBatch;
 +    accessBatch.emplace_back(*srcImage, srcSubresourceRange, srcLayout, stages, srcAccess, false);
 +    accessBatch.emplace_back(*dstImage, dstSubresourceRange, dstLayout, stages, dstAccess, !limited);
-+    syncResources(DxvkCmdBuffer::ExecBuffer, accessBatch.size(), accessBatch.data(), flushClears);
++    syncResources(DxvkCmdBuffer::ExecBuffer, accessBatch.size(), accessBatch.data(), flushClears, true);
 +
      VkRenderingAttachmentInfo attachment = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
      attachment.imageView = views.srcView->handle();
      attachment.imageLayout = srcLayout;
-@@ -5225,6 +5753,10 @@ namespace dxvk {
+@@ -5225,6 +5766,10 @@ namespace dxvk {
      renderingInfo.renderArea.offset = VkOffset2D { 0, 0 };
      renderingInfo.renderArea.extent = VkExtent2D { extent.width, extent.height };
      renderingInfo.layerCount = region.dstSubresource.layerCount;
@@ -4341,7 +4442,7 @@ index 4f0ec79..4cae027 100644
  
      if (isDepthStencil) {
        if (dstImage->formatInfo()->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)
-@@ -5314,8 +5846,13 @@ namespace dxvk {
+@@ -5314,8 +5859,13 @@ namespace dxvk {
      // Create a framebuffer and pipeline for the resolve op
      VkExtent3D passExtent = dstImage->mipLevelExtent(region.dstSubresource.mipLevel);
  
@@ -4356,7 +4457,7 @@ index 4f0ec79..4cae027 100644
  
      // Create and initialize descriptor set
      std::array<DxvkDescriptorWrite, 2> descriptors = { };
-@@ -5859,6 +6396,18 @@ namespace dxvk {
+@@ -5859,6 +6409,18 @@ namespace dxvk {
                      || ops.colorOps[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
  
          m_rtAccess.emplace_back(*colorAttachment.view, colorStages, colorAccess, discard);
@@ -4375,7 +4476,16 @@ index 4f0ec79..4cae027 100644
  
          if (!prepareOutOfOrderTransition(*colorAttachment.view->image()))
            cmdBuffer = DxvkCmdBuffer::ExecBuffer;
-@@ -6071,8 +6620,23 @@ namespace dxvk {
+@@ -5872,7 +6434,7 @@ namespace dxvk {
+       flushBarriers();
+
+     // Ignore clears, we should already have processed all of them.
+-    acquireResources(cmdBuffer, m_rtAccess.size(), m_rtAccess.data(), false);
++    acquireResources(cmdBuffer, m_rtAccess.size(), m_rtAccess.data(), false, true);
+   }
+
+
+@@ -6071,8 +6633,23 @@ namespace dxvk {
        m_cmd->cmdClearAttachments(DxvkCmdBuffer::ExecBuffer, lateClearCount, lateClears.data(), 1, &clearRect);
      }
  
@@ -4399,7 +4509,7 @@ index 4f0ec79..4cae027 100644
        m_cmd->track(attachment.view->image(), DxvkAccess::Write);
  
        if (attachment.view->isMultisampled()) {
-@@ -7056,6 +7620,11 @@ namespace dxvk {
+@@ -7056,6 +7633,11 @@ namespace dxvk {
  
        // Update relevant graphics pipeline state
        m_state.gp.state.ms.setSampleCount(fbInfo.getSampleCount());
@@ -4411,7 +4521,7 @@ index 4f0ec79..4cae027 100644
        m_state.gp.state.rt = fbInfo.getRtInfo();
  
        for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
-@@ -7357,6 +7926,9 @@ namespace dxvk {
+@@ -7357,6 +7939,9 @@ namespace dxvk {
            std::min(scissor.extent.width,  uint32_t(hi.x - lo.x)),
            std::min(scissor.extent.height, uint32_t(hi.y - lo.y)) };
  
@@ -4421,7 +4531,7 @@ index 4f0ec79..4cae027 100644
          // Extend render area based on the final scissor rect
          m_state.om.renderAreaLo = {
            std::min(m_state.om.renderAreaLo.x, dst.offset.x),
-@@ -7675,11 +8247,46 @@ namespace dxvk {
+@@ -7675,11 +8260,46 @@ namespace dxvk {
    
    template<bool Indexed, bool Indirect, bool Resolve>
    bool DxvkContext::commitGraphicsState() {
@@ -4468,7 +4578,7 @@ index 4f0ec79..4cae027 100644
      // End render pass if there are pending resolves
      if (m_flags.any(DxvkContextFlag::GpDirtyRenderTargets,
                      DxvkContextFlag::GpRenderPassNeedsFlush))
-@@ -7829,6 +8436,16 @@ namespace dxvk {
+@@ -7829,6 +8449,16 @@ namespace dxvk {
      if (m_flags.test(DxvkContextFlag::DirtyDrawBuffer) && Indirect)
        this->trackDrawBuffer();
  
@@ -4485,7 +4595,16 @@ index 4f0ec79..4cae027 100644
      return true;
    }
    
-@@ -8759,6 +9376,7 @@ namespace dxvk {
+@@ -8728,6 +9358,8 @@ namespace dxvk {
+
+   void DxvkContext::endCurrentCommands() {
+     spillRenderPass(true);
++    if (unlikely(!m_nvrHeld.empty()))
++      nvrRestoreHeld();
+
+     prepareSharedImages();
+
+@@ -8759,6 +9391,7 @@ namespace dxvk {
    void DxvkContext::discardRenderTarget(
      const DxvkImage&                image,
      const VkImageSubresourceRange&  subresources) {
@@ -4493,11 +4612,216 @@ index 4f0ec79..4cae027 100644
      // We can only retroactively change store ops if we are currently
      // inside a render pass that uses secondary command buffers.
      if (!m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd))
+@@ -8808,8 +9441,15 @@ namespace dxvk {
+
+       auto& batch = getBarrierBatch(barrierBuffer);
+
+-      for (const auto& barrier : m_imageLayoutTransitions)
+-        batch.addImageBarrier(barrier);
++      // Keep only the selected same-layout discards as image barriers.
++      // Other same-layout dependencies still use DXVK's normal merging.
++      size_t next = 0;
++      for (size_t i = 0; i < m_imageLayoutTransitions.size(); i++) {
++        const bool retain = next < m_nvrRetain.size() && m_nvrRetain[next] == i;
++        batch.addImageBarrier(m_imageLayoutTransitions[i], retain);
++        next += retain;
++      }
++      m_nvrRetain.clear();
+     }
+
+     m_imageLayoutTransitions.clear();
+@@ -8824,8 +9464,9 @@ namespace dxvk {
+           VkAccessFlags2            srcAccess,
+           VkImageLayout             dstLayout,
+           VkPipelineStageFlags2     dstStages,
+-          VkAccessFlags2            dstAccess) {
+-    if (srcLayout == dstLayout && srcStages == dstStages)
++          VkAccessFlags2            dstAccess,
++          bool                      force) {
++    if (!force && srcLayout == dstLayout && srcStages == dstStages)
+       return;
+
+     auto& barrier = m_imageLayoutTransitions.emplace_back();
+@@ -9020,6 +9661,62 @@ namespace dxvk {
+   }
+
+
++  void DxvkContext::nvrLogSync() const {
++    if (m_nvrLayout)
++      Logger::info(str::format("NVR keep-layout hits=", m_nvrKept,
++        " same=", m_nvrSame, " delayed=", m_nvrDelayed, " single=", m_nvrSingle));
++  }
++
++
++  uint32_t DxvkContext::nvrTarget(const DxvkImage& image) const {
++    // Presenter imports have a stable address. The presenter and D3D11
++    // also mark their respective swap images and back buffers shared.
++    if (!image.canRelocate() || image.hasUnifiedLayout() ||
++        image.info().sharing.mode != DxvkSharedHandleMode::None)
++      return 0;
++    return nvr_sync::targetBit(image.info());
++  }
++
++
++  bool DxvkContext::nvrBound(const DxvkImage* image) const {
++    for (const auto& slot : m_resources)
++      if (slot.imageView && slot.imageView->image() == image)
++        return true;
++    return false;
++  }
++
++
++  bool DxvkContext::nvrDelayRestore(DxvkImage& image) {
++    const uint32_t bit = nvrTarget(image);
++    if (!nvr_sync::delayRestore(m_nvrLayout, bit) ||
++        !nvr_sync::attachmentLayout(image.m_globalLayout) ||
++        image.m_globalLayout == image.info().layout ||
++        overlapsRenderTarget(image, image.getAvailableSubresources()) || nvrBound(&image))
++      return false;
++    m_nvrHeld.emplace_back(&image);
++    ++m_nvrDelayed;
++    return true;
++  }
++
++
++  void DxvkContext::nvrRestoreHeld() {
++    flushBarriers();
++    restoreImageLayouts([this] (DxvkImage& image) {
++      return std::find(m_nvrHeld.begin(), m_nvrHeld.end(), &image) != m_nvrHeld.end();
++    }, false);
++    m_nvrHeld.clear();
++  }
++
++
++  void DxvkContext::nvrBeforeDescriptor(DxvkImage* image) {
++    // A late bind may need a transition outside the current render pass.
++    if (std::find(m_nvrHeld.begin(), m_nvrHeld.end(), image) != m_nvrHeld.end()) {
++      spillRenderPass(true);
++      nvrRestoreHeld();
++    }
++  }
++
++
+   void DxvkContext::prepareShaderReadableImages(bool renderPass) {
+     // Flush pending clears and emit barriers before potentially
+     // emitting layout transitions affecting the same images.
+@@ -9028,14 +9725,14 @@ namespace dxvk {
+       flushBarriers();
+     }
+
+-    // Just transition all images for the time being, we can make this
+-    // more granular for tilers as necessary. When changing this, we will
+-    // also need to ensure that we don't keep destroyed images alive.
++    // Rebuild the held set for this pass. The original non-default
++    // layout list remains authoritative until the restore is emitted.
++    m_nvrHeld.clear();
+     if (!m_nonDefaultLayoutImages.empty()) {
+       flushBarriers();
+
+-      restoreImageLayouts([] (DxvkImage& image) {
+-        return true;
++      restoreImageLayouts([this, renderPass] (DxvkImage& image) {
++        return !(renderPass && (m_nvrLayout & nvr_sync::DelayRestore) && nvrDelayRestore(image));
+       }, renderPass);
+     }
+   }
+@@ -9068,7 +9765,8 @@ namespace dxvk {
+           VkImageLayout             dstLayout,
+           VkPipelineStageFlags2     dstStages,
+           VkAccessFlags2            dstAccess,
+-          bool                      discard) {
++          bool                      discard,
++          bool                      attachment) {
+     // If all subresources are in the correct layout, we don't need to do anything.
+     // If we're discarding a render target, re-initialize the image since doing so
+     // may lead to more efficient compression in some cases.
+@@ -9077,10 +9775,26 @@ namespace dxvk {
+
+     VkImageLayout srcLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+-    if (!discard || !(image.info().usage & rtUsage))
++    bool reuse = false;
++    if (!discard || !(image.info().usage & rtUsage)) {
+       srcLayout = image.queryLayout(subresources);
+-
+-    if (srcLayout == dstLayout)
++    } else if (const uint32_t bit = unlikely(attachment && m_nvrLayout) ? nvrTarget(image) : 0u;
++               unlikely(m_nvrLayout & bit)) {
++      // Only a first access may move to InitBarriers. Exec then sees
++      // its result via trackLayout below, including in the same list.
++      const bool ordered = nvr_sync::orderedAcquire(cmdBuffer == DxvkCmdBuffer::ExecBuffer,
++        cmdBuffer == DxvkCmdBuffer::InitBarriers, image.isTracked(m_trackingId, DxvkAccess::Write));
++      srcLayout = nvr_sync::discardSource(image.m_globalLayout, dstLayout,
++        subresources, image.formatInfo()->aspectMask, ordered);
++      reuse = srcLayout != VK_IMAGE_LAYOUT_UNDEFINED;
++      m_nvrKept += reuse;
++      m_nvrSingle += reuse && bit == nvr_sync::SingleSampleRT;
++      m_nvrSame += reuse && srcLayout == dstLayout;
++    }
++
++    // Same-layout discards still need the original WAW/WAR dependency,
++    // lifetime tracking and discard invalidation.
++    if (!nvr_sync::needTransition(srcLayout, dstLayout, reuse))
+       return;
+
+     if (srcLayout == VK_IMAGE_LAYOUT_MAX_ENUM) {
+@@ -9110,9 +9824,11 @@ namespace dxvk {
+         }
+       }
+     } else {
++      if (reuse && srcLayout == dstLayout && cmdBuffer == DxvkCmdBuffer::InitBarriers)
++        m_nvrRetain.push_back(m_imageLayoutTransitions.size());
+       addImageLayoutTransition(image, subresources,
+         srcLayout, srcStages, srcAccess,
+-        dstLayout, dstStages, dstAccess);
++        dstLayout, dstStages, dstAccess, reuse);
+     }
+
+     if (dstLayout != image.info().layout)
+@@ -9135,7 +9851,8 @@ namespace dxvk {
+           DxvkCmdBuffer             cmdBuffer,
+           size_t                    count,
+     const DxvkResourceAccess*       batch,
+-          bool                      flushClears) {
++          bool                      flushClears,
++          bool                      attachments) {
+     if (cmdBuffer == DxvkCmdBuffer::InitBuffer)
+       cmdBuffer = DxvkCmdBuffer::InitBarriers;
+     else if (cmdBuffer == DxvkCmdBuffer::SdmaBuffer)
+@@ -9223,7 +9940,7 @@ namespace dxvk {
+
+         transitionImageLayout(cmdBuffer, *e.image, e.imageSubresources,
+           e.image->info().stages, e.image->info().access,
+-          e.imageLayout, e.stages, e.access, e.discard);
++          e.imageLayout, e.stages, e.access, e.discard, attachments);
+
+         m_cmd->track(e.image, access);
+       }
+@@ -9277,8 +9994,9 @@ namespace dxvk {
+           DxvkCmdBuffer             cmdBuffer,
+           size_t                    count,
+     const DxvkResourceAccess*       batch,
+-          bool                      flushClears) {
+-    acquireResources(cmdBuffer, count, batch, flushClears);
++          bool                      flushClears,
++          bool                      attachments) {
++    acquireResources(cmdBuffer, count, batch, flushClears, attachments);
+     releaseResources(cmdBuffer, count, batch);
+   }
+
 diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
-index 25178e1..135ce79 100644
+index 25178e1..19397b2 100644
 --- a/src/dxvk/dxvk_context.h
 +++ b/src/dxvk/dxvk_context.h
-@@ -158,6 +158,12 @@ namespace dxvk {
+@@ -12,6 +12,7 @@
+ #include "dxvk_objects.h"
+ #include "dxvk_queue.h"
+ #include "dxvk_util.h"
++#include "nier_sync.h"
+
+ namespace dxvk {
+
+@@ -158,6 +159,12 @@ namespace dxvk {
      void bindRenderTargets(
              DxvkRenderTargets&&   targets,
              VkImageAspectFlags    feedbackLoop) {
@@ -4510,17 +4834,19 @@ index 25178e1..135ce79 100644
        if (likely(m_state.om.renderTargets != targets)) {
          m_state.om.renderTargets = std::move(targets);
          m_flags.set(DxvkContextFlag::GpDirtyRenderTargets);
-@@ -269,6 +275,9 @@ namespace dxvk {
+@@ -269,6 +276,11 @@ namespace dxvk {
              VkShaderStageFlags    stages,
              uint32_t              slot,
              Rc<DxvkImageView>&&   view) {
 +      if (unlikely(m_linear.other))
 +        twinView(stages,slot,view);
++      if (unlikely(view && !m_nvrHeld.empty()))
++        nvrBeforeDescriptor(view->image());
 +      if (unlikely(m_stencilOne && view && view->image()==m_stencilOne->image()))finishStencil();
        if (likely(m_resources[slot].imageView != view || m_resources[slot].bufferView)) {
          m_resources[slot].bufferView = nullptr;
          m_resources[slot].imageView = std::move(view);
-@@ -288,6 +297,8 @@ namespace dxvk {
+@@ -288,6 +300,8 @@ namespace dxvk {
              VkShaderStageFlags    stages,
              uint32_t              slot,
              Rc<DxvkBufferView>&&  view) {
@@ -4529,7 +4855,7 @@ index 25178e1..135ce79 100644
        if (likely(m_resources[slot].bufferView != view || m_resources[slot].imageView)) {
          m_resources[slot].imageView = nullptr;
          m_resources[slot].bufferView = std::move(view);
-@@ -717,7 +728,8 @@ namespace dxvk {
+@@ -717,7 +731,8 @@ namespace dxvk {
       */
      void draw(
              uint32_t          count,
@@ -4539,7 +4865,7 @@ index 25178e1..135ce79 100644
  
      /**
       * \brief Indirect draw call
-@@ -758,6 +770,13 @@ namespace dxvk {
+@@ -758,6 +773,13 @@ namespace dxvk {
       * \param [in] count Number of draws
       * \param [in] draws Draw parameters
       */
@@ -4553,7 +4879,7 @@ index 25178e1..135ce79 100644
      void drawIndexed(
              uint32_t          count,
        const VkDrawIndexedIndirectCommand* draws);
-@@ -996,6 +1015,12 @@ namespace dxvk {
+@@ -996,6 +1018,12 @@ namespace dxvk {
       * \param [in] mode Image resolve mode
       * \param [in] stencilMode Stencil resolve mode
       */
@@ -4566,7 +4892,7 @@ index 25178e1..135ce79 100644
      void resolveImage(
        const Rc<DxvkImage>&            dstImage,
        const Rc<DxvkImage>&            srcImage,
-@@ -1073,6 +1098,42 @@ namespace dxvk {
+@@ -1073,6 +1101,42 @@ namespace dxvk {
       * \param [in] viewportCount Number of viewports
       * \param [in] viewports The viewports and scissors
       */
@@ -4609,7 +4935,34 @@ index 25178e1..135ce79 100644
      void setViewports(
              uint32_t            viewportCount,
        const DxvkViewport*       viewports);
-@@ -1419,6 +1480,23 @@ namespace dxvk {
+@@ -1382,6 +1446,18 @@ namespace dxvk {
+     DxvkGlobalPipelineBarrier m_renderPassBarrierSrc = { };
+     DxvkGlobalPipelineBarrier m_renderPassBarrierDst = { };
+
++    uint32_t m_nvrLayout = 0;
++    uint32_t m_nvrFrames = 0;
++    uint64_t m_nvrKept = 0, m_nvrSame = 0, m_nvrDelayed = 0, m_nvrSingle = 0;
++    std::vector<Rc<DxvkImage>> m_nvrHeld;
++
++    void nvrLogSync() const;
++    uint32_t nvrTarget(const DxvkImage& image) const;
++    bool nvrBound(const DxvkImage* image) const;
++    bool nvrDelayRestore(DxvkImage& image);
++    void nvrRestoreHeld();
++    void nvrBeforeDescriptor(DxvkImage* image);
++
+     std::vector<DxvkDeferredClear> m_deferredClears;
+     std::array<DxvkDeferredResolve, MaxNumRenderTargets + 1u> m_deferredResolves = { };
+
+@@ -1398,6 +1474,7 @@ namespace dxvk {
+     std::array<DxvkComputePipeline*,   256> m_cpLookupCache = { };
+
+     std::vector<VkImageMemoryBarrier2> m_imageLayoutTransitions;
++    small_vector<size_t, 4> m_nvrRetain;
+
+     std::vector<util::DxvkDebugLabel> m_debugLabelStack;
+
+@@ -1419,6 +1496,23 @@ namespace dxvk {
      };
      std::vector<NierResolved> m_nierResolved;
  
@@ -4633,7 +4986,7 @@ index 25178e1..135ce79 100644
      // Specific full-screen filters with no depth or stencil tests. Pin
      // both resources and learn each destination via a real resolve first.
      struct NierFilter {
-@@ -1427,14 +1505,98 @@ namespace dxvk {
+@@ -1427,14 +1521,98 @@ namespace dxvk {
        uint32_t lastFrame = 0u;
        bool pending = false, direct = false;
      };
@@ -4734,6 +5087,44 @@ index 25178e1..135ce79 100644
      unsigned m_nierFrame = 0, m_nierAttempts = 0, m_nierHits = 0, m_nierCopies = 0, m_nierCancelled = 0;
  #ifdef NIER_RESOLVE_LAB
      std::string m_nierSwitch;
+@@ -1928,7 +2106,8 @@ namespace dxvk {
+             VkAccessFlags2            srcAccess,
+             VkImageLayout             dstLayout,
+             VkPipelineStageFlags2     dstStages,
+-            VkAccessFlags2            dstAccess);
++            VkAccessFlags2            dstAccess,
++            bool                      force = false);
+
+     void addImageLayoutTransition(
+             DxvkImage&                image,
+@@ -1976,13 +2155,15 @@ namespace dxvk {
+             VkImageLayout             dstLayout,
+             VkPipelineStageFlags2     dstStages,
+             VkAccessFlags2            dstAccess,
+-            bool                      discard);
++            bool                      discard,
++            bool                      attachment = false);
+
+     void acquireResources(
+             DxvkCmdBuffer             cmdBuffer,
+             size_t                    count,
+       const DxvkResourceAccess*       batch,
+-            bool                      flushClears = true);
++            bool                      flushClears = true,
++            bool                      attachments = false);
+
+     void releaseResources(
+             DxvkCmdBuffer             cmdBuffer,
+@@ -1993,7 +2174,8 @@ namespace dxvk {
+             DxvkCmdBuffer             cmdBuffer,
+             size_t                    count,
+       const DxvkResourceAccess*       batch,
+-            bool                      flushClears = true);
++            bool                      flushClears = true,
++            bool                      attachments = false);
+
+     void accessMemory(
+             DxvkCmdBuffer             cmdBuffer,
 diff --git a/src/dxvk/dxvk_device_info.cpp b/src/dxvk/dxvk_device_info.cpp
 index c45e62b..f3fa02c 100644
 --- a/src/dxvk/dxvk_device_info.cpp

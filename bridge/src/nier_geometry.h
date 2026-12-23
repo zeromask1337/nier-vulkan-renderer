@@ -408,7 +408,7 @@ namespace dxvk::nier {
         split(child+1,boxes+half,size-half);
       }
 
-      bool outside(const Transform& mvp, bool z) const {
+      bool outside(const Transform& mvp, bool z, bool skipLast=false) const {
         if (nodes.empty() || !nodes[0].children) return false;
         // The last node is always a leaf. Probe it first to keep most
         // visible draws without descending every level of the tree.
@@ -419,7 +419,7 @@ namespace dxvk::nier {
           const uint32_t first=stack[--top];
           for (uint32_t i=first;i<first+2;++i) {
             const auto& node=nodes[i];
-            if (mvp.outside(node.box,z)) continue;
+            if ((skipLast && &node==&nodes.back()) || mvp.outside(node.box,z)) continue;
             if (!node.children || top>=maxDepth+1) return false;
             stack[top++]=node.children;
           }

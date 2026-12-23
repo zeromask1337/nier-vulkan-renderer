@@ -10,7 +10,7 @@ trap 'rm -rf -- "$temp"' EXIT
 flags=(-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
        -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror
        -Isrc -Ibridge/src -I"$temp" -Ibridge/shading/src)
-for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer; do
+for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync; do
     echo "Testing $test"
     "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
     "$temp/$test"

@@ -2,7 +2,7 @@
 
 Experimental Vulkan rendering and temporal upscaling for **NieR:Automata** on Linux with Steam and Proton. The project includes a DXVK patch set, Vulkan layers, shaders, a launcher and profiling tools.
 
-**Version 2.6** adds strictly bit-exact High-preset / 8× MSAA optimizations (subgroup-reduced `C2` probe selection, 9 new conservative frustum culling paths with a lazy `Clip::Inside`-gated 32-triangle rigid BVH, decoupled `t12==t19` cube-sample reuse across 68 allowlisted FNV64 shader hashes, and default-on exact skin scissors with opt-in `NIER_FAST_AREA=1` partial resolves) on top of v2.5's fast two-pass TAAU backend and render-thread CPU optimizations. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
+**Version 2.7** eliminates DXVK's per-frame `VK_IMAGE_LAYOUT_UNDEFINED` discard transitions on reused 8× MSAA, shadow-atlas, and 1× resolve/render targets (with delayed attachment-layout restores for 8×/atlas targets; `NIER_KEEP_LAYOUT=63` by default, opt-out `=0`) and adds a 32-entry bitwise-exact rigid transform cache with shadow-sector reuse and BVH last-leaf skip (`NIER_CPU_OPT=1` by default, opt-out `=0`), building on v2.6's strictly bit-exact 8× MSAA optimizations and v2.5's fast two-pass TAAU backend. In interleaved ABBA testing at native 2560×1440 High (unmodified 8× MSAA color, FSR Off) on a GTX 980 Ti, v2.7 lifted throughput from **129.13 → 137.44 FPS (+6.44%, 5.42× stock)** while cutting barrier time by 60.3% and Non-R32 GPU time by 0.449 ms/frame. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
 
 ## Build from source
 
@@ -57,6 +57,8 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 | `NIER_KEEP_WINDOW=0` | Disable the left Super minimize guard inside the game. |
 | `NIER_FOG=full` | Use full scene resolution for fog. Compact fog trades detail for speed. |
 | `NIER_GEOMETRY_CACHE=0` | Stop keeping immutable geometry for reuse. |
+| `NIER_KEEP_LAYOUT=0` | Disable persistent render-target layout reuse and delayed 8×/atlas restores (default `63`). |
+| `NIER_CPU_OPT=0` | Disable the rigid transform cache, shadow-sector reuse, and BVH last-leaf skip (default `1`). |
 
 For a complete return to the stock game, clear the NVR launcher from Steam launch options. The normal game settings remain in effect. The previous renderer can also be restored separately.
 

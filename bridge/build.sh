@@ -50,9 +50,9 @@ extract doitsujin/dxbc-spirv 2221a8497235fd6a75e105272f5f408dbc1cc436 162f6d95dd
 extract KhronosGroup/SPIRV-Headers c8ad050fcb29e42a2f57d9f59e97488f465c436d 5b6f38b430f1c68c7395c570053403da14eb4cecc7fcb4040e7a5248c2f63874 dxvk/subprojects/dxbc-spirv/submodules/spirv_headers
 extract doitsujin/libdisplay-info 275e6459c7ab1ddd4b125f28d0440716e4888078 c83c3e600f90a3ac98932e9259de62ad8ad3a65dd5efb1d2abcb1e4d1c8f494a dxvk/subprojects/libdisplay-info
 cd dxvk
-patch --batch -p1 < "$base/src/dxvk-nier.patch"
-patch --batch -p1 < "$base/src/lighting.patch"
-patch --batch -p1 < "$base/src/scene.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/dxvk-nier.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/lighting.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/scene.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/temporal.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/streaming.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/window.patch"
@@ -66,10 +66,10 @@ cp "$base"/../temporal/{graph,motion,api,input_views,interface,taau}.hpp \
     "$base"/../temporal/generated/{fsr_*,taau_shaders}.hpp src/dxvk/temporal/
 cp "$base"/../temporal/bridge.hpp src/dxvk/temporal.hpp
 cp "$base"/../temporal/modes.hpp src/util/nvr_fsr.h
-cp "$base"/src/nier_{device,vertex}.h src/dxvk/
+cp "$base"/src/nier_{device,sync,vertex}.h src/dxvk/
 cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
-cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,views}.h src/d3d11/
+cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,transform_cache,views}.h src/d3d11/
 # EXTRA_SOURCES marks the injection point for diagnostic-only files.
 if [[ ${NVR_LAB:-} = screen ]]; then
     cp "$base/../lab/n195/lean.h" src/util/timing.h

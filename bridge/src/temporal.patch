@@ -1,6 +1,6 @@
 --- a/src/d3d11/d3d11_context.h
 +++ b/src/d3d11/d3d11_context.h
-@@ -817,6 +817,7 @@
+@@ -818,6 +818,7 @@
          }
        }
      } m_depth, m_shadow;
@@ -15,7 +15,7 @@
  #include <algorithm>
  #include "../util/util_env.h"
  
-@@ -4154,7 +4155,8 @@
+@@ -4226,7 +4227,8 @@
      auto& info = c->info();
      if (shadow ? (info.extent.width != 2048 || info.extent.height != 2048 ||
                    info.format != VK_FORMAT_R32_SFLOAT || info.sampleCount != 1)
@@ -25,7 +25,7 @@
                    (info.format != VK_FORMAT_R32_SFLOAT && info.format != VK_FORMAT_B10G11R11_UFLOAT_PACK32)))
        return false;
      unsigned n = ia.inputLayout->GetAttributeCount();
-@@ -4198,6 +4200,13 @@
+@@ -4344,6 +4346,13 @@
          std::memcpy(&matrix, camera+sizeof(matrix), sizeof(matrix));
          if (!projection.set(matrix)) return false;
          view = projection.compose(view);
@@ -39,7 +39,7 @@
        }
        bool z = !s.rs.state || s.rs.state->Desc().DepthClipEnable;
        if ((m_sectors&2u) && shadow && shadowSectors(cmd,transform,view,z,false,nullptr,nullptr))
-@@ -4532,6 +4541,27 @@
+@@ -4672,6 +4681,27 @@
      const VkDrawIndexedIndirectCommand&     draw) {
      if constexpr (!IsDeferred)
        if (m_depth.geometry) {
@@ -256,7 +256,7 @@
  #include "dxvk_barrier.h"
  #include "dxvk_bind_mask.h"
  #include "dxvk_cmdlist.h"
-@@ -44,6 +45,13 @@
+@@ -45,6 +46,13 @@
      
      DxvkContext(const Rc<DxvkDevice>& device);
      ~DxvkContext();
@@ -281,15 +281,15 @@
  
  namespace dxvk {
    
-@@ -148,6 +150,7 @@
- 
- 
+@@ -155,6 +157,7 @@
    void DxvkContext::endFrame() {
+     if (unlikely(m_nvrLayout && !(++m_nvrFrames % 300u)))
+       nvrLogSync();
 +    if (unlikely(m_temporal)) temporalEnd();
      m_fxExpect=nullptr;
      m_fxDest=nullptr;
      m_fxLast=nullptr;
-@@ -2108,6 +2111,7 @@
+@@ -2124,6 +2127,7 @@
    void DxvkContext::drawGeneric(
            uint32_t                  count,
      const T*                        draws) {
@@ -297,7 +297,7 @@
      if (unlikely(m_distanceClear && m_state.om.renderTargets.color[0].view && m_distanceDepth))
        beginDistance();
      if (this->commitGraphicsState<Indexed, false>()) {
-@@ -7901,6 +7905,10 @@
+@@ -7911,6 +7915,10 @@
      if (unlikely(m_flags.test(DxvkContextFlag::GpDirtyViewport))) {
        m_flags.clr(DxvkContextFlag::GpDirtyViewport);
  
@@ -308,7 +308,7 @@
        // Clamp scissor against rendering area. Not doing so is technically
        // out of spec, even if this doesn't get validated. This also solves
        // problems with potentially invalid scissor rects.
-@@ -7940,6 +7948,8 @@
+@@ -7953,6 +7961,8 @@
  
        m_cmd->cmdSetViewport(m_state.vp.viewportCount, m_state.vp.viewports.data());
        m_cmd->cmdSetScissor(m_state.vp.viewportCount, clampedScissors.data());
