@@ -1,6 +1,7 @@
 #pragma once
 #include <spirv/unified1/spirv.hpp>
 #include <vector>
+#include <unordered_map>
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
@@ -18,9 +19,9 @@ inline bool namesProbe(const W* code,size_t n) {
     }
     return false;
 }
-Match normalReaders(const W *code,size_t n,std::vector<W>& result) {
+Match normalReaders(const W *code,size_t n,std::vector<W>& result,bool coarse=false) {
     using namespace spv;
-    if(!code || n<8 || code[0]!=MagicNumber || !code[3] || code[3]>65536)return Match::none;
+    if(!code || n<8 || code[0]!=MagicNumber || !code[3] || (!coarse && code[3]>65536))return Match::none;
     W name=0;
     for(size_t p=5;p<n;){
         W k=code[p]>>16, op=code[p]&0xffff;
@@ -34,14 +35,15 @@ Match normalReaders(const W *code,size_t n,std::vector<W>& result) {
     }
     if(!name)return Match::none;
     auto bad=Match::incompatible;
-    if(name>=code[3])return bad;
-    std::vector<size_t> def(code[3]);
+    if(name>=code[3] || code[3]>~0u-64)return bad;
+    std::unordered_map<W,size_t> def;
     W u32=0,one=0,eight=0,sixteen=0,index=0,vec=0,raw=0,structAccess=0;
     bool descriptor=false,readonly=false,entry=false;
     size_t read[2]={},declaration=0,functions=0;
     auto type=[&](W id,Op op,W count) -> const W* {
-        if(id>=def.size()||!def[id])return nullptr;
-        auto t=&code[def[id]];
+        auto it=def.find(id);
+        if(it==def.end())return nullptr;
+        auto t=&code[it->second];
         return (t[0]==((count<<16)|op))?t:nullptr;
     };
     auto value=[&](W x) -> W {
@@ -55,7 +57,7 @@ Match normalReaders(const W *code,size_t n,std::vector<W>& result) {
         if(op==OpFunction && !functions)functions=p;
         if((op>=OpTypeVoid && op<=OpTypeForwardPointer) || op==OpConstant){
             W j=op==OpConstant?2:1;
-            if(k<=j || t[j]>=def.size())return bad;
+            if(k<=j || t[j]>=code[3])return bad;
             def[t[j]]=p;
         }
         if(op==OpTypeInt && k==4 && t[2]==32u && t[3]==0)u32=t[1];
@@ -66,7 +68,7 @@ Match normalReaders(const W *code,size_t n,std::vector<W>& result) {
         }
         if(op==OpVariable && k==4 && t[2]==name && t[3]==StorageClassStorageBuffer)declaration=p;
         if(op==OpDecorate && k>=3 && t[1]==name){
-            if(t[2]==DecorationDescriptorSet && k==4 && t[3]==1)descriptor=true;
+            if(t[2]==DecorationDescriptorSet && k==4 && (coarse || t[3]==1))descriptor=true;
             if(t[2]==DecorationNonWritable)readonly=true;
         }
         if(op==OpEntryPoint && k>=3 && t[1]==ExecutionModelFragment)entry=true;

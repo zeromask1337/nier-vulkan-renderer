@@ -10,6 +10,7 @@ fi
 cd "$(dirname "$0")/shading"
 out=${1:-build}
 mkdir -p "$out"
+python3 -B ../kernels.py --output "$out"
 "${CXX:-g++}" -std=c++17 -O2 -Wall -Wextra -Wpedantic -fPIC -shared -pthread -Wl,-z,defs \
-    -Wl,-z,relro,-z,now src/layer.cpp -o "$out/nier.so" -l:libcrypto.so.3
+    -Wl,-z,relro,-z,now -I"$out" src/layer.cpp -o "$out/nier.so" -l:libcrypto.so.3
 cp nier.json "$out/nier.json"

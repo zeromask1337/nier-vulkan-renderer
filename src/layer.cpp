@@ -13,6 +13,7 @@
 #include "ao_v3.hpp"
 #include "coverage.hpp"
 #include "distortion.hpp"
+#include "bloom.hpp"
 #include "../bridge/src/nier_device.h"
 
 namespace {
@@ -46,6 +47,8 @@ bool selected() {
 #define MEMORY_INTERCEPT(X) X(FreeMemory) \
     X(BindBufferMemory) X(BindBufferMemory2) X(BindBufferMemory2KHR) X(DestroyBuffer) \
     X(MapMemory) X(UnmapMemory) X(MapMemory2) X(MapMemory2KHR) X(UnmapMemory2) X(UnmapMemory2KHR)
+#define BLOOM_INTERCEPT(X) X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) \
+    X(CreatePipelineLayout) X(DestroyPipelineLayout)
 #define AO_INTERCEPT(X) X(CreateBuffer) X(AllocateMemory) X(CreateDescriptorSetLayout) \
     X(CreateDescriptorUpdateTemplate) X(CreateDescriptorUpdateTemplateKHR) \
     X(DestroyDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplateKHR) \
@@ -69,6 +72,7 @@ struct Device {
     std::unique_ptr<Renderer> backend;
     std::unique_ptr<Motion> motion;
     std::unique_ptr<AoV3> ao;
+    Bloom bloom;
     std::atomic_uint64_t frames{},coverageBuilt{},coverageFallback{};
     std::atomic_uint64_t distortionBuilt{},distortionFallback{};
 #ifdef NVR_LAB
@@ -78,6 +82,7 @@ struct Device {
 #endif
     void report() const {
         if(ao)ao->report();
+        if(bloom.enabled)fprintf(stderr,"NVR bloomOpt programs=%" PRIu64 "\n",bloom.programs.load());
         fprintf(stderr,"NVR coverage programs=%" PRIu64 " fallback=%" PRIu64 "\n",
             coverageBuilt.load(),coverageFallback.load());
         fprintf(stderr,"NVR UI distortion programs=%" PRIu64 " fallback=%" PRIu64 "\n",
@@ -89,6 +94,8 @@ struct Device {
                 " cascadeBaseDraws=%" PRIu64 " cascadeFastFallback=%" PRIu64,
                 unsigned(motion->cascadeMode),motion->cascadeFastDraws.load(),motion->cascadeSafe9Draws.load(),
                 motion->cascadeBaseDraws.load(),motion->cascadeFastFallback.load());
+            if(motion->cascadeMode==CascadeMode::c4)
+                fprintf(stderr," cascadeC4Draws=%" PRIu64,motion->cascadeFastDraws.load());
             for(unsigned i=1;i<unsigned(CascadeMiss::count);++i)
                 fprintf(stderr," %s=%" PRIu64,cascadeReasons[i],motion->cascadeMiss[i].load());
             fputc('\n',stderr);
@@ -120,8 +127,8 @@ struct Device {
                 motion->contourBuilt.load(),motion->contourDraws.load(),motion->contourFallback.load());
         if(motion)fprintf(stderr,"NVR bilateral programs=%" PRIu64 " draws=%" PRIu64 " fallback=%" PRIu64 " unverified=%" PRIu64 "\n",
             motion->filterBuilt.load(),motion->filterDraws.load(),motion->filterFallback.load(),motion->invalidViews.load());
-        if(motion)fprintf(stderr,"NVR velocity programs=%" PRIu64 " failures=%" PRIu64 " effects=%" PRIu64 " fallback=%" PRIu64 "\n",
-            motion->velocityBuilt.load(),motion->failures.load(),motion->draws.load(),motion->fallback.load());
+        if(motion)fprintf(stderr,"NVR velocity programs=%" PRIu64 " failures=%" PRIu64 " effects=%" PRIu64 " fallback=%" PRIu64 " motionDiscard=%u\n",
+            motion->velocityBuilt.load(),motion->failures.load(),motion->draws.load(),motion->fallback.load(),unsigned(motion->motionDiscard));
         auto& s=backend->stats;
         fprintf(stderr,"NVR particles programs=%" PRIu64 " binds=%" PRIu64 " failures=%" PRIu64 "\n",
             s.particlePrograms.load(),s.particleBinds.load(),s.particleFailures.load());
@@ -175,11 +182,13 @@ VkResult VKAPI_CALL AllocateMemory(VkDevice d,const VkMemoryAllocateInfo* i,cons
 }
 VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice d,const VkDescriptorSetLayoutCreateInfo* i,const VkAllocationCallbacks* a,VkDescriptorSetLayout* out){
     auto v=lookup(d);auto r=v->CreateDescriptorSetLayout(d,i,a,out);
+    if(!r)v->bloom.remember(*out,*i);
     if(!r && v->ao)v->ao->update([&]{v->ao->registerLayout(*out,*i);});
     return r;
 }
 VkResult VKAPI_CALL CreatePipelineLayout(VkDevice d,const VkPipelineLayoutCreateInfo* p,const VkAllocationCallbacks* a,VkPipelineLayout* out){
     auto v=lookup(d);auto rc=v->CreatePipelineLayout(d,p,a,out);
+    if(!rc)v->bloom.remember(*out,*p);
     if(!rc && v->ao)v->ao->update([&]{v->ao->layout(*out,*p);});
     return rc;
 }
@@ -192,11 +201,13 @@ void VKAPI_CALL DestroyPipelineLayout(VkDevice d,VkPipelineLayout l,const VkAllo
             m.erase(i);
         }
     });
+    if(v->bloom.enabled){std::lock_guard lock(v->bloom.guard);v->bloom.layouts.erase(l);}
     v->DestroyPipelineLayout(d,l,a);
 }
 void VKAPI_CALL DestroyDescriptorSetLayout(VkDevice d,VkDescriptorSetLayout l,const VkAllocationCallbacks* a){
     auto v=lookup(d);
     if(v->ao)v->ao->update([&]{v->ao->forgetLayout(l);});
+    if(v->bloom.enabled){std::lock_guard lock(v->bloom.guard);v->bloom.sets.erase(l);}
     v->DestroyDescriptorSetLayout(d,l,a);
 }
 VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice d,const VkDescriptorSetAllocateInfo* p,VkDescriptorSet* out){
@@ -230,6 +241,8 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         std::vector<uint32_t> modified;
         const bool ui=code.empty() && distortion::prepare(*info,modified);
         if(ui)code=modified;
+        const bool bloom=code.empty() && v->bloom.matches(*info);
+        if(bloom)code=shaders::bloom_a;
         if(!code.empty()) {
             auto stages=std::array{info->pStages[0],info->pStages[1]};
             auto fragment=*static_cast<const VkShaderModuleCreateInfo*>(stages[1].pNext);
@@ -242,12 +255,13 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
             auto status=v->CreateGraphicsPipelines(d,cache,1,&next,alloc,&pipeline);
             if(status==VK_SUCCESS) {
                 *out=pipeline;
-                ++(ui?v->distortionBuilt:v->coverageBuilt);
+                if(bloom)++v->bloom.programs;
+                else ++(ui?v->distortionBuilt:v->coverageBuilt);
                 return VK_SUCCESS;
             }
             if(pipeline) v->DestroyPipeline(d,pipeline,alloc);
             if(status==VK_ERROR_DEVICE_LOST) return status;
-            ++(ui?v->distortionFallback:v->coverageFallback);
+            if(!bloom)++(ui?v->distortionFallback:v->coverageFallback);
         }
     }
     auto result=v->CreateGraphicsPipelines(d,cache,n,info,alloc,out);
@@ -775,6 +789,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
         INTERCEPT(GET)
         STRIP_INTERCEPT(GET) MEMORY_INTERCEPT(GET)
         if(post::aoMode("NIER_AO_V3")){ AO_INTERCEPT(GET) }
+        else if(v->bloom.enabled){ BLOOM_INTERCEPT(GET) }
 #undef GET
         bool quad=false;
         if(supported(parent,gpu,quad)) {
@@ -840,7 +855,7 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice d,const char* name) {
     auto fn=v->next(d,name);
     if(!fn) return nullptr;
     MATCH(DestroyDevice)
-    if(v->backend) { INTERCEPT(MATCH) }
+    if(v->backend) { INTERCEPT(MATCH) if(v->bloom.enabled){ BLOOM_INTERCEPT(MATCH) } }
     if(v->ao){
         AO_INTERCEPT(MATCH) MEMORY_INTERCEPT(MATCH)
     }
@@ -862,6 +877,7 @@ PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i,const char* name)
         INTERCEPT(MATCH) STRIP_INTERCEPT(MATCH) MEMORY_INTERCEPT(MATCH)
         // Instance lookup can precede device creation. Use the requested
         // mask here, then gate by the actual supported bits on the device.
+        if(Bloom::requested()){ BLOOM_INTERCEPT(MATCH) }
         if(post::aoMode("NIER_AO_V3")){
             AO_INTERCEPT(MATCH)
         }

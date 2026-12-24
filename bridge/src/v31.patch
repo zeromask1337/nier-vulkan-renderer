@@ -1,0 +1,44 @@
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -66,2 +66,3 @@
+             if (m_nierShadow) {
++              m_shadowSeamless = env::getEnvVar("NIER_SHADOW_SEAMLESS") != "0";
+               // An unset or malformed override keeps the conservative ceiling.
+@@ -150,2 +151,3 @@
++    if (m_shadowSeamless) logShadowSeamless();
+     if (m_slice.frames) atlasLog();
+     nvrLogSync();
+@@ -274,2 +276,3 @@
+       m_nierFrame++;
++      if (m_shadowSeamless && !(m_nierFrame % 600u)) logShadowSeamless();
+ #ifdef NIER_RESOLVE_LAB
+@@ -1401,7 +1404,8 @@
+         ++m_nierShadowDirect;
+-        // The two original triangles meet along the rising diagonal.
+-        // Restore the exact multisampled result there, with a two-pixel
+-        // guard. The interiors only need a single color sample.
+-        constexpr unsigned n=16;
+-        {
++        if (m_shadowSeamless) {
++          // Keep the full 1x result. Both paths defer the same stencil below.
++          ++m_shadowSeamlessHits;
++        } else {
++          // Repair the diagonal with a two-pixel guard.
++          constexpr unsigned n=16;
+           DxvkRenderTargets stripe;
+@@ -1862,3 +1866,3 @@
+     }
+-    this->draw(1,&draw,true); // includes all 16 diagonal repairs
++    this->draw(1,&draw,true); // keep b10 bound through any diagonal repairs
+     if (partial) bindUniformBuffer(VK_SHADER_STAGE_FRAGMENT_BIT,slot,std::move(old));
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1593,2 +1593,8 @@
+     bool m_nierShadow=false;
++    bool m_shadowSeamless = false;
++    uint64_t m_shadowSeamlessHits = 0;
++    void logShadowSeamless() const {
++      Logger::info(str::format("NVR shadowSeamlessHits=", m_shadowSeamlessHits,
++        " shadowDirect=", m_nierShadowDirect, " frame=", m_nierFrame));
++    }
+     bool m_fastArea=false;

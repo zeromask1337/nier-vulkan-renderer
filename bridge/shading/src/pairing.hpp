@@ -1,5 +1,7 @@
 #pragma once
 #include <mutex>
+#include <atomic>
+#include "../../../src/published.hpp"
 #include <unordered_map>
 #include <vulkan/vulkan.h>
 
@@ -16,18 +18,22 @@ public:
 private:
     mutable std::mutex guard;
     std::unordered_map<VkPipeline,Pair> entries;
-    State state = State::waiting;
+    // Publish only graphics pairs. Compute activation and mutations stay
+    // serialized but graphics lookups never acquire the registry mutex.
+    nvr::Published<VkPipeline,VkPipeline> graphics;
+    std::atomic<State> state{State::waiting};
     size_t readers = 0;
     uint64_t writes = 0;
-    uint64_t reads = 0;
+    std::atomic<uint64_t> reads{};
 public:
     bool remember(VkPipeline key,VkPipeline fast,VkPipelineBindPoint point) noexcept {
         if (!key || !fast || key==fast) return false;
         try {
             std::lock_guard lock(guard);
-            if (state==State::standard || !entries.emplace(key,Pair{fast,point}).second)
-                return false;
-            if (point==VK_PIPELINE_BIND_POINT_GRAPHICS) ++readers;
+            if(state==State::standard)return false;
+            auto slot=point==VK_PIPELINE_BIND_POINT_GRAPHICS?&graphics[key]:nullptr;
+            if(!entries.emplace(key,Pair{fast,point}).second)return false;
+            if(slot){*slot=fast;++readers;}
             return true;
         } catch (...) { return false; }
     }
@@ -42,6 +48,13 @@ public:
     }
 
     VkPipeline select(VkPipeline key,VkPipelineBindPoint point) {
+        if(point==VK_PIPELINE_BIND_POINT_GRAPHICS){
+            if(state.load(std::memory_order_acquire)!=State::compact)return key;
+            auto slot=graphics.find(key);
+            if(!slot || !*slot)return key;
+            reads.fetch_add(1,std::memory_order_relaxed);
+            return *slot;
+        }
         std::lock_guard lock(guard);
         if (state==State::standard) return key;
         auto it=entries.find(key);
@@ -52,9 +65,6 @@ public:
             if (!readers && state==State::waiting) return key;
             state=State::compact;
             ++writes;
-        } else {
-            if (state!=State::compact) return key;
-            ++reads;
         }
         return it->second.fast;
     }
@@ -64,7 +74,7 @@ public:
         auto it=entries.find(key);
         if (it==entries.end()) return VK_NULL_HANDLE;
         auto entry=it->second;
-        if (entry.point==VK_PIPELINE_BIND_POINT_GRAPHICS) --readers;
+        if (entry.point==VK_PIPELINE_BIND_POINT_GRAPHICS){*graphics.find(key)={};--readers;}
         entries.erase(it);
         return entry.fast;
     }
@@ -79,6 +89,7 @@ public:
         {
             std::lock_guard lock(guard);
             entries.swap(pending);
+            graphics.clear();
             state=State::waiting;
             readers=writes=reads=0;
         }

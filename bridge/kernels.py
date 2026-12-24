@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and validate the two replacement compute shaders from supplied GLSL."""
+"""Build and validate the replacement compute shaders from supplied GLSL."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -20,12 +20,13 @@ def compile_kernel(source, name, target, scratch):
     if len(entries) != 1:
         raise ValueError(f"{name} requires exactly one compute entry point")
     entry = entries[0]
-    lines = []
+    edge = name in ("tiles_ctwo", "tiles_cfull")
+    lines = ["OpCapability SignedZeroInfNanPreserve"] if edge else []
     for line in assembly.splitlines():
         lines.append(line)
-        if line.strip() == "OpCapability Shader":
+        if not edge and line.strip() == "OpCapability Shader":
             lines.append("OpCapability SignedZeroInfNanPreserve")
-        if line.strip().startswith(f"OpExecutionMode {entry} LocalSize "):
+        if line.strip().startswith("OpEntryPoint " if edge else f"OpExecutionMode {entry} LocalSize "):
             lines.append(f"OpExecutionMode {entry} SignedZeroInfNanPreserve 32")
     if sum("SignedZeroInfNanPreserve" in line for line in lines) != 2:
         raise ValueError("unexpected float controls")
@@ -50,12 +51,15 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         products = []
-        for source, name in (("tiles.comp", "tile"), ("points.comp", "point")):
+        variants = ("tiles_a", "tiles_ctwo", "tiles_cfull")
+        for source, name in [("tiles.comp", "tile"), ("points.comp", "point"),
+                             *((v+".comp", v) for v in variants)]:
             header = root / f"{name}_words.inc"
             compile_kernel(SRC / source, name, header, root)
-            if args.check and header.read_bytes() != (SRC / header.name).read_bytes():
+            if args.check and name not in variants and header.read_bytes() != (SRC / header.name).read_bytes():
                 raise SystemExit(f"Shader mismatch in {header.name}")
-            products.append(header)
+            if name not in variants or args.output:
+                products.append(header)
         if args.output:
             args.output.mkdir(exist_ok=True, parents=True)
             products += sorted(root.glob("*.spv"))

@@ -189,7 +189,7 @@ struct Fixture {
 static void toggleMatrix(){
     unsetenv("NIER_POST_OPT");
     unsetenv("NIER_CASCADE_FAST");
-    assert(post::mode()==11 && cascadeMode()==CascadeMode::fast);
+    assert(post::mode()==11 && cascadeMode()==CascadeMode::c4);
     if(!inputs.empty())for(unsigned i=0;i<std::size(bits);i++){
         Fixture f(i);
         f.init();f.record();f.expect(true);
@@ -197,7 +197,7 @@ static void toggleMatrix(){
     for(const char* x:{"","-1","16"," 1","1 ","+1","1x","0x1","4294967296","abc","1.5"}){
         setenv("NIER_POST_OPT",x,1);assert(!post::mode());
     }
-    for(unsigned mode=0;mode<16;mode++)for(unsigned c=0;c<3;c++){
+    for(unsigned mode=0;mode<16;mode++)for(unsigned c=0;c<4;c++){
         setenv("NIER_POST_OPT",std::to_string(mode).c_str(),1);
         setenv("NIER_CASCADE_FAST",std::to_string(c).c_str(),1);
         assert(post::mode()==(mode&11) && unsigned(cascadeMode())==c);
@@ -215,7 +215,7 @@ static void toggleMatrix(){
             }
         }
     }
-    std::puts("PASS default cascade=1, post=11, opt-outs, invalid controls and 48 switch combinations");
+    std::puts("PASS default cascade=3, post=11, opt-outs, invalid controls and 64 switch combinations");
     if(!inputs.empty())std::puts("PASS all switch combinations on four post shader pairs and original pipeline restoration");
 }
 

@@ -17,8 +17,15 @@ static const auto nearest=h<VkSampler>(503),compare=h<VkSampler>(505);
 static int livePipelines=0,modules=0;
 static bool failFast=false;
 static VkResult VKAPI_CALL module(VkDevice,const VkShaderModuleCreateInfo* p,const VkAllocationCallbacks*,VkShaderModule* out){
+    if(p->pCode==shaders::cascade_fast || p->pCode==shaders::cascade_c4)
+        assert((p->pCode==shaders::cascade_c4)==(cascadeMode()==CascadeMode::c4));
+    if(p->pCode==shaders::motion || p->pCode==shaders::motion_discard){
+        const auto value=std::getenv("NIER_MOTION_DISCARD");
+        assert((p->pCode==shaders::motion_discard)==bool(!value || !strcmp(value,"1")));
+        ++modules;*out=reinterpret_cast<VkShaderModule>(base);return VK_SUCCESS;
+    }
     VkPipeline id=p->pCode==shaders::cascade?base:p->pCode==shaders::cascade_safe9?safe:
-        p->pCode==shaders::cascade_fast?fast:p->pCode==shaders::cascade_projected?projector:nullptr;
+        (p->pCode==shaders::cascade_fast || p->pCode==shaders::cascade_c4)?fast:p->pCode==shaders::cascade_projected?projector:nullptr;
     assert(id && p->codeSize);
     if(failFast && id==fast)return VK_ERROR_OUT_OF_HOST_MEMORY;
     ++modules;
@@ -147,9 +154,10 @@ struct Fixture {
     }
 };
 static void modes(){
-    for(const char* setting:{"","0","2","1","12","invalid"}){
+    for(const char* setting:{"","0","2","1","3","12","invalid"}){
         if(!*setting)unsetenv("NIER_CASCADE_FAST");else setenv("NIER_CASCADE_FAST",setting,1);
         Fixture f;f.record();
+        assert((f.m.cascadeMode==CascadeMode::c4)==(!*setting || !strcmp(setting,"3")));
         auto expected=!strcmp(setting,"0")?base:!strcmp(setting,"2")?safe:fast;
         f.expect(expected);
         assert(f.m.cascadeFastDraws==(expected==fast) && f.m.cascadeSafe9Draws==(expected==safe));
@@ -498,6 +506,16 @@ static void transfers(){
 }
 int main(){
     modes();guards();lifetime();transfers();
+    setenv("NIER_CASCADE_FAST","3",1);
+    guards();
+    {Fixture f;failFast=true;f.record();failFast=false;f.expect(safe,CascadeMiss::pipeline);}
+    for(auto setting:{"","0","1","01"}){
+        if(!*setting)unsetenv("NIER_MOTION_DISCARD");else setenv("NIER_MOTION_DISCARD",setting,1);
+        Fixture f;
+        assert(f.m.motionDiscard==(!*setting || !strcmp(setting,"1")));
+        f.m.prepare(app,ScreenPass::velocity,f.model);
+        assert(f.m.velocityBuilt==1);
+    }
     assert(!modules && !livePipelines);
     puts("PASS cascade modes, guard failures, exact quad, descriptor lifetimes, interleaved commands and fallback");
     return 0;

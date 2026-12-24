@@ -10,14 +10,14 @@ bool shrink(std::vector<uint32_t>& v) {
     W name=0,elem=0,array=0,floatT=0,uintT=0,f2=0,u2=0,one=0,zero=0,eight=0;
     W raw=0,typed=0,boolT=0,blockLabel=0,labels[2]={},oneU=0;
     W next=v[3];
-    std::vector<size_t> def(v[3]);
+    std::unordered_map<W,size_t> def;
     size_t functions=0,global=0,access[2]={},loads[2]={};
     for(size_t p=5;p<v.size();){
         auto t=&v[p];
         W k=t[0]>>16,op=t[0]&65535;
         if(!k || k>v.size()-p)return false;
         if(op==OpName && k==3 && !std::memcmp(t+2,"t25",4))name=t[1];
-        if(op>=OpTypeVoid && op<=OpTypeForwardPointer && k>=2)def.at(t[1])=p;
+        if(op>=OpTypeVoid && op<=OpTypeForwardPointer && k>=2)def[t[1]]=p;
         if(op==OpTypeInt && k==4 && t[2]==32&&!t[3])uintT=t[1];
         if(op==OpLabel && k==2)blockLabel=t[1];
         if(op==OpTypeBool && k==2)boolT=t[1];
@@ -137,8 +137,8 @@ bool shrink(std::vector<uint32_t>& v) {
     edit[3]=next;
     v.swap(edit);return true;
 }
-Match readers(const W *code,size_t n,std::vector<W>& result) {
-    auto m=normalReaders(code,n,result);
+Match readers(const W *code,size_t n,std::vector<W>& result,bool coarse=false) {
+    auto m=normalReaders(code,n,result,coarse);
     if(m==Match::compact && !shrink(result))return Match::incompatible;
     return m;
 }

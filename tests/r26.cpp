@@ -69,6 +69,21 @@ static void hook(Code raw,unsigned rank,unsigned mask,unsigned profile,bool alia
             if(edit && !fail)save(output.string()+"-"+std::to_string(bits)+".spv",changed);
         }
     }
+    // Force tier rejection through the actual layer and verify that the
+    // compact retry has the same coarse ABI, on every pinned material.
+    for(unsigned mode:{1u,2u,3u}){
+        coarseMode=mode;r26Mask=6;
+        samples=ms.rasterizationSamples=VK_SAMPLE_COUNT_8_BIT;
+        Code fast,compact=base;
+        assert(nier::r26::rewrite(base,6,fast));
+        assert(probes::coarsen(fast,mode) && probes::coarsen(compact,mode));
+        calls=0;reject=true;
+        VkPipeline out{};
+        assert(CreateGraphicsPipelines(device,nullptr,1,&p,nullptr,&out)==VK_SUCCESS);
+        assert(calls==3 && captured[1]==fast && captured[2]==compact);
+        assert(paired.remove(out)==handle<VkPipeline>(102));
+        coarseMode=0;reject=false;
+    }
     if(output.string().ends_with("_BP")){
         Code centroid,packed;
         assert(nier::convert(raw.data(),raw.size(),centroid)!=nier::Kind::skip);

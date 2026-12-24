@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include "renderer.hpp"
 #include "post.hpp"
 #include "bilateral.hpp"
@@ -175,6 +176,7 @@ public:
     std::atomic<uint64_t> shadowBuilt{},shadowDraws{},shadowFallback{};
     std::atomic<bool> enabled{true};
     BilateralInputs inputs;
+    const bool motionDiscard=post::fastEnabled("NIER_MOTION_DISCARD");
     const CascadeMode cascadeMode;
     CascadeInputs cascade{inputs};
     const bool aoFast=post::fastEnabled("NIER_AO_FAST");
@@ -189,7 +191,7 @@ public:
     }
     std::atomic<uint64_t> cascadeFastDraws{},cascadeSafe9Draws{},cascadeBaseDraws{},cascadeFastFallback{};
     std::array<std::atomic<uint64_t>,unsigned(CascadeMiss::count)> cascadeMiss{};
-    bool fastMode() const {return cascadeMode==CascadeMode::fast;}
+    bool fastMode() const {return cascadeMode==CascadeMode::fast || cascadeMode==CascadeMode::c4;}
     bool inCascadeScope() const {return fastMode() && cascade.rendering.load(std::memory_order_relaxed);}
     void rendering(VkCommandBuffer cmd,const VkRenderingInfo& r) noexcept {
         if(fastPipelines.load(std::memory_order_relaxed))
@@ -270,7 +272,7 @@ public:
                 code=cascadeMode==CascadeMode::base ? Words(shaders::cascade) : Words(shaders::cascade_safe9);
                 break;
             case ScreenPass::projectors: code=shaders::cascade_projected; break;
-            case ScreenPass::velocity:   code=shaders::motion; break;
+            case ScreenPass::velocity:   code=motionDiscard?Words(shaders::motion_discard):Words(shaders::motion); break;
             case ScreenPass::fogH:       code=halfFog ? Words(shaders::fog_cell_h) : Words(shaders::fog_h); break;
             case ScreenPass::fogV:       code=halfFog ? Words(shaders::fog_cell_v) : Words(shaders::fog_v); break;
             case ScreenPass::volume:     code=halfFog ? Words(shaders::volume_half) : Words(shaders::volume); break;
@@ -308,7 +310,8 @@ public:
             if(!fast)++failures;
         }
         if(pass==ScreenPass::cascade && fastMode() && cascadeLayout(model)){
-            fast=PipelineFactory(device,api).fragment(model,shaders::cascade_fast);
+            fast=PipelineFactory(device,api).fragment(model,cascadeMode==CascadeMode::c4 ?
+                Words(shaders::cascade_c4):Words(shaders::cascade_fast));
             if(!fast)++failures;
         }
         if(compactFog)switch(pass) {
@@ -322,7 +325,10 @@ public:
                 if(pass==ScreenPass::contour)++contourBuilt;
                 else if(filterPass(pass))++filterBuilt;
                 else if(pass==ScreenPass::volume)++volumeBuilt;
-                else if(pass==ScreenPass::velocity)++velocityBuilt;
+                else if(pass==ScreenPass::velocity){
+                    if(!velocityBuilt.fetch_add(1) && motionDiscard)
+                        std::fprintf(stderr,"NVR motionDiscard=1\n");
+                }
                 else if(!postBit(pass))++shadowBuilt;
                 if(extra || pass==ScreenPass::composite)++ready[unit(pass)];
                 if(fast && pass==ScreenPass::cascade)++fastPipelines;

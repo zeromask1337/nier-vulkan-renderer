@@ -1,4 +1,7 @@
 #version 460
+#ifdef CASCADE_C4
+#define CASCADE_FAST
+#endif
 #if defined(CASCADE_FAST) && !defined(CASCADE_PROJECTED)
 #extension GL_EXT_samplerless_texture_functions : require
 #endif
@@ -78,6 +81,14 @@ float visibility(vec3 q,vec2 origin,float stepSize) {
 #else
     if(valid){
 #endif
+#ifdef CASCADE_C4
+        // Opt-in approximation for the validated native depth path.
+        #define L(P) textureLod(sampler2DShadow(atlas,filters[uint(testSlot)]),vec3(P,q.z),0.0)
+        vec2 b=floor(p*2048.0+0.5)/2048.0;
+        float n=(L(b+vec2(-1,-1)*(1.0/2048.0))+L(b+vec2(-1,1)*(1.0/2048.0))+L(b+vec2(1,-1)*(1.0/2048.0))+L(b+vec2(1,1)*(1.0/2048.0)))*.25;
+        #undef L
+        if(n==0.0 || n==1.0)return 1.0-n;
+#else
         vec4 lo=TEXELS(-1.5,-1.5)+TEXELS(1.5,-1.5);
         vec4 hi=TEXELS(-1.5, 1.5)+TEXELS(1.5, 1.5);
         float n=dot(lo+hi,vec4(0.0625));
@@ -89,6 +100,7 @@ float visibility(vec3 q,vec2 origin,float stepSize) {
             // separately rounded multiply. Preserve its exact float bits.
             if(dot(m,vec4(1))==20.0*n)return n==0.0 ? 1.0 : uintBitsToFloat(0x34400000u);
         }
+#endif
 #endif
     }
     #undef TEXELS

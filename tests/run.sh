@@ -12,7 +12,7 @@ trap 'rm -rf -- "$temp"' EXIT
 ./bridge/build-layer.sh "$temp/bridge"
 flags=(-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
        -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror
-       -Isrc -Ibridge/src -I"$temp" -Ibridge/shading/src)
+       -Isrc -Ibridge/src -I"$temp" -I"$temp/bridge" -Ibridge/shading/src)
 post=()
 geometry=()
 extra=()
@@ -36,12 +36,18 @@ PYTHON
     if [[ -n ${NVR_TEST_SLOTS:-} ]]; then extra+=(r26_light); fi
 fi
 if [[ -n ${NVR_TEST_SLOTS:-} ]]; then extra+=(post_math); fi
+if [[ -n ${NVR_TEST_BLOOM:-} ]]; then extra+=(bloom); fi
+if [[ -n ${NVR_TEST_C2_WRITER:-} ]]; then extra+=(coarse_runtime); fi
+if [[ -n ${NVR_TEST_C2_MATRIX:-} ]]; then extra+=(coarse_ir); mkdir "$temp/coarse"; fi
 for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync cascade post seed_ext "${extra[@]}"; do
     echo "Testing $test"
     math=()
     case "$test" in r26_probe|r26_light|post_math|ao_math) math=(-ffp-contract=off -march=native);; esac
     "${CXX:-g++}" "${flags[@]}" "${math[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
     case "$test" in
+        bloom) "$temp/$test" "$NVR_TEST_BLOOM"/{displayVS,BLOOM_BASE}.spv ;;
+        coarse_runtime) "$temp/$test" "${NVR_TEST_C2_READER:?supply a live reader}" "$NVR_TEST_C2_WRITER" ;;
+        coarse_ir) "$temp/$test" "$temp/coarse" < "$NVR_TEST_C2_MATRIX" ;;
         post) "$temp/$test" "${post[@]}" ;;
         seed_ext) "$temp/$test" "${geometry[@]}" ;;
         post_ir) "$temp/$test" "$NVR_TEST_POST" "$temp/post-ir" ;;
@@ -66,6 +72,15 @@ for binary in "$temp"/{post-ir,readers-ir}/*.spv; do
     esac
     echo "PASS spirv-val ${binary##*/}"
 done
+(cd "$temp" && sha256sum -c - <<'HASHES'
+f93403a47e60fb23908b4ede4cd5043d2d082732f0538dccd766d735b7a18b8d  motion_discard.spv
+408e763ce1de7a34631ed5363a3729380da34cbbc12e6454819ecfcce99c085c  cascade_c4.spv
+f9db39b2acc51fcb6083665fc47d324f49d01ba78184c082d8c9f1f6362d8f52  bloom_a.spv
+ce2b09edeabdd49eeaa286718c98f8bd6653d1f219f306a9f71a222ba722d37e  bridge/tiles_a.spv
+ba0fceb8a26484d013e4c447a54bd426ae8b6906bc8fa17fae67866985d0defe  bridge/tiles_ctwo.spv
+08b18d9a31055ae13cb6cd58620c9e1bae7112ea41d5f924df31fa69746c1488  bridge/tiles_cfull.spv
+HASHES
+)
 for binary in "$temp"/*.spv; do
     cmp "$binary" "build/${binary##*/}"
 done
@@ -93,7 +108,8 @@ echo "Testing ao_v3 and ao_taps"
 "${CXX:-g++}" "${flags[@]}" tests/ao_v3.cpp -o "$temp/ao_v3" -l:libcrypto.so.3 -pthread
 "$temp/ao_v3" "${NVR_TEST_POST:-}" "$temp"
 for target in vulkan1.2 vulkan1.3; do
-    for binary in "$temp"/{v3/,}*.spv; do
+    for binary in "$temp"/{v3/,bridge/,coarse/,}*.spv; do
+        [[ -e "$binary" ]] || continue
         spirv-val --target-env "$target" --scalar-block-layout "$binary"
     done
     echo "PASS authored shaders and available AO tap rewrites $target"

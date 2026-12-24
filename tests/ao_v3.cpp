@@ -135,7 +135,7 @@ static void exercise(unsigned mode){
     devices.erase(table);
 }
 static void stub(){}
-static void hooks(unsigned mode){
+static void hooks(unsigned mode,bool bloom){
     auto& d=devices[table]=std::make_unique<Device>();
     d->next=[](VkDevice,const char*)->PFN_vkVoidFunction{return stub;};
     d->backend=std::make_unique<Renderer>(dev,Dispatch{});
@@ -147,7 +147,12 @@ static void hooks(unsigned mode){
         assert((GetInstanceProcAddr(i,name)!=stub)==enabled);
     };
 #define BASE(n) check("vk" #n,true);
-#define COMMON(n) check("vk" #n,mode);
+    // Bloom shares just the four layout entry points with AO.
+    auto layoutHook=[](std::string_view name){
+        return name=="CreateDescriptorSetLayout" || name=="DestroyDescriptorSetLayout" ||
+               name=="CreatePipelineLayout" || name=="DestroyPipelineLayout";
+    };
+#define COMMON(n) check("vk" #n,mode || (bloom && layoutHook(#n)));
     INTERCEPT(BASE) AO_INTERCEPT(COMMON)
 #define MEMORY(n) assert((GetDeviceProcAddr(dev,"vk" #n)!=stub)==bool(mode));
     MEMORY_INTERCEPT(MEMORY)
@@ -183,7 +188,12 @@ int main(int argc,char** argv){
             return expected;
         };
         auto mode=apply("NIER_AO_V3",m),taps=apply("NIER_AO_TAPS",t);
-        hooks(mode);exercise(mode);
+        for(int b=-1;b<=1;++b){
+            if(b<0)unsetenv("NIER_BLOOM_OPT");
+            else setenv("NIER_BLOOM_OPT",b?"1":"0",1);
+            hooks(mode,b!=0);
+        }
+        exercise(mode);
         if(base.empty())continue;
         post::Code result;assert(post::rewrite(base,post::depthBit,result));
         if(!taps){assert(result==legacy);continue;}

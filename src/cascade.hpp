@@ -9,11 +9,12 @@
 #include <vulkan/vulkan.h>
 
 namespace nvr {
-enum class CascadeMode { base, fast, safe9 };
+enum class CascadeMode { base, fast, safe9, c4 };
 inline CascadeMode cascadeMode(){
     const char* s=std::getenv("NIER_CASCADE_FAST");
     if(s && !std::strcmp(s,"0"))return CascadeMode::base;
     if(s && !std::strcmp(s,"2"))return CascadeMode::safe9;
+    if(!s || !std::strcmp(s,"3"))return CascadeMode::c4;
     return CascadeMode::fast;
 }
 

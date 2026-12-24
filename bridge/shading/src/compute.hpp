@@ -3,7 +3,6 @@ std::atomic<unsigned> pointPrograms{};
 // Included inside layer.cpp's anonymous namespace, after the next-layer pointers.
 // Keep the application module untouched. A temporary module is needed only for
 // non-inline compute stages. The game is the sole source of all original code.
-bool shortLoop=false;
 std::mutex computeLock;
 std::unordered_map<VkShaderModule,scan::Code> matches;
 std::atomic<unsigned> shortened{0},rejected{0};
@@ -25,7 +24,7 @@ scan::Code candidate(const VkShaderModuleCreateInfo *p) {
 VkResult VKAPI_CALL CreateShaderModule(VkDevice d,const VkShaderModuleCreateInfo *p,
         const VkAllocationCallbacks *a,VkShaderModule *out) {
     auto r=realCreateShaderModule(d,p,a,out);
-    if(r==VK_SUCCESS && shortLoop && d==device && !p->pNext) {
+    if(r==VK_SUCCESS && shortLoop && d==device && (!p->pNext || coarseMode)) {
         try {
             if (tiles && probes::namesProbe(p->pCode,p->codeSize/4)) {
                 if (!ordinaryLayout()) {
@@ -40,7 +39,13 @@ VkResult VKAPI_CALL CreateShaderModule(VkDevice d,const VkShaderModuleCreateInfo
                 std::lock_guard lock(computeLock);
                 matches.emplace(*out,std::move(words));
             }
-        } catch(...) {++rejected;}
+        } catch(...) {
+            ++rejected;
+            if(coarseMode && !ordinaryLayout()){
+                realDestroyShaderModule(d,*out,a);*out={};
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+        }
     }
     return r;
 }
@@ -54,11 +59,37 @@ void VKAPI_CALL DestroyShaderModule(VkDevice d,VkShaderModule m,const VkAllocati
 bool fatalComputeError(VkResult r) {
     return r==VK_ERROR_DEVICE_LOST || r==VK_ERROR_OUT_OF_HOST_MEMORY || r==VK_ERROR_OUT_OF_DEVICE_MEMORY;
 }
+// Detect a known writer even in pipeline shapes outside the paired path.
+bool hasWriter(const VkPipelineShaderStageCreateInfo& stage) {
+    if(stage.module){
+        std::lock_guard lock(computeLock);
+        auto it=matches.find(stage.module);
+        return it!=matches.end() && it->second.size()==sizeof(tileWords)/4 &&
+               std::equal(it->second.begin(),it->second.end(),std::begin(tileWords));
+    }
+    for(auto node=static_cast<const VkBaseInStructure*>(stage.pNext);node;node=node->pNext){
+        if(node->sType!=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)continue;
+        auto m=reinterpret_cast<const VkShaderModuleCreateInfo*>(node);
+        if(m->codeSize==7348 && m->pCode && scan::hash(m->pCode,m->codeSize/4)==scan::normal)return true;
+    }
+    return false;
+}
 VkResult VKAPI_CALL CreateComputePipelines(VkDevice d,VkPipelineCache cache,uint32_t n,
         const VkComputePipelineCreateInfo *p,const VkAllocationCallbacks *a,VkPipeline *out) {
     auto original=[&]{return realCreateComputePipelines(d,cache,n,p,a,out);};
-    if(!shortLoop || d!=device || n!=1 || p->stage.stage!=VK_SHADER_STAGE_COMPUTE_BIT ||
-        (p->flags&VK_PIPELINE_CREATE_DERIVATIVE_BIT)) return original();
+    if(!shortLoop || d!=device)return original();
+    auto unsupported=[&]{
+        if(!coarseMode || ordinaryLayout())return original();
+        std::fill_n(out,n,VK_NULL_HANDLE);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    };
+    if(n!=1 || p->stage.stage!=VK_SHADER_STAGE_COMPUTE_BIT ||
+       (p->flags&VK_PIPELINE_CREATE_DERIVATIVE_BIT)){
+        if(coarseMode && tiles)try {
+            for(uint32_t i=0;i<n;++i)if(hasWriter(p[i].stage))return unsupported();
+        }catch(...){return unsupported();}
+        return original();
+    }
     auto alt=*p;
     VkShaderModuleCreateInfo mod{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,nullptr,0,0,nullptr};
     bool separate=bool(p->stage.module);
@@ -70,15 +101,24 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice d,VkPipelineCache cache,uint
             if(it!=matches.end()) code=it->second;
         } else {
             auto info=static_cast<const VkShaderModuleCreateInfo*>(p->stage.pNext);
+            if(coarseMode && tiles && info &&
+               (info->sType!=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO || info->flags) &&
+               hasWriter(p->stage))return unsupported();
             code=candidate(info);
             if(!code.empty()) mod=*info;
         }
-    } catch(...) {++rejected;return original();}
+    } catch(...) {++rejected;return unsupported();}
     if(code.empty())return original();
     bool writer=tiles && code.size()==sizeof(tileWords)/4 &&
                           std::equal(code.begin(),code.end(),std::begin(tileWords));
     mod.codeSize=code.size()*4;
     mod.pCode=code.data();
+    if(writer && coarseMode){
+        auto use=[&](auto& shader){mod.pCode=shader;mod.codeSize=sizeof(shader);};
+        if(coarseMode==1)use(tiles_aWords);
+        else if(coarseMode==2)use(tiles_ctwoWords);
+        else use(tiles_cfullWords);
+    }
     if(separate){
         auto r=realCreateShaderModule(d,&mod,nullptr,&alt.stage.module);
         if(r!=VK_SUCCESS) {

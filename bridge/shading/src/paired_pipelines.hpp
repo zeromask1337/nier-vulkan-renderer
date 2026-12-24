@@ -7,6 +7,7 @@ constexpr auto compute=VK_PIPELINE_BIND_POINT_COMPUTE;
 void VKAPI_CALL CmdBindPipeline(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipeline pipeline) {
     if (tiles && (point==graphics || point==compute)) {
         const auto candidate=paired.select(pipeline,point);
+        if(point==compute && trimDispatch)bindCoarse(cmd,candidate!=pipeline);
         if (candidate!=pipeline) {
             static std::atomic<bool> usedReader{false}, usedWriter{false};
             auto& flag=point==compute?usedWriter:usedReader;
@@ -27,6 +28,8 @@ void VKAPI_CALL DestroyPipeline(VkDevice d,VkPipeline pipeline,const VkAllocatio
 
 bool ordinaryLayout() {
     const bool ok=paired.keepStandard();
+    if(coarseMode && !coarseFallbacks.fetch_add(1))
+        std::fprintf(stderr,"NVR C2 coarse pairing failed, %s.\n",ok?"using standard layout":"rejecting incompatible pipeline");
     if (!pairedFallbacks.fetch_add(1) || !ok)
         std::fprintf(stderr,"NVR probe layout %s. Set NIER_TILES=0 to force the original layout.\n",
             ok?"kept standard before first use":"rejected an incompatible pipeline after activation");
@@ -45,6 +48,7 @@ VkResult makePair(VkDevice d,VkPipelineBindPoint point,VkPipeline* out,
     VkPipeline fast=VK_NULL_HANDLE;
     auto alt=optimized(&fast);
     if (alt==VK_SUCCESS && fast && paired.remember(*out,fast,point)) {
+        if(coarseMode && point==graphics)++coarseReaders;
         auto n=packedPrograms.fetch_add(1);
         if (!n || point==compute)
             std::fprintf(stderr,"NVR probe %s prepared, %u paired pipelines.\n",
@@ -97,7 +101,7 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                 if (!node) continue;
                 auto m=reinterpret_cast<const VkShaderModuleCreateInfo*>(node);
                 std::vector<uint32_t> v;
-                auto match=probes::readers(m->pCode,m->codeSize/4,v);
+                auto match=probes::readers(m->pCode,m->codeSize/4,v,coarseMode!=0);
                 if (match==probes::Match::none) continue;
                 if (match!=probes::Match::compact || n!=1 || m->pNext || node!=s.pNext || m->flags ||
                     m->codeSize%4 || !s.pName || std::strcmp(s.pName,"main") ||
@@ -121,6 +125,10 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                 const bool tier=mask && ms && ms->rasterizationSamples==VK_SAMPLE_COUNT_8_BIT &&
                     !ms->alphaToCoverageEnable && !ms->alphaToOneEnable &&
                     (allowed || directReader(*p)) && nier::r26::rewrite(v,mask,edited);
+                // Hash the original compact ABI first. Both compilation
+                // attempts must consume the same record layout.
+                if(coarseMode && (!probes::coarsen(v,coarseMode) ||
+                   (tier && !probes::coarsen(edited,coarseMode))))return unsupported();
                 auto mod=*m;
                 mod.codeSize=v.size()*sizeof(uint32_t);
                 mod.pCode=v.data();

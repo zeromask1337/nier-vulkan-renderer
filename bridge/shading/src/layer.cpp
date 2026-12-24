@@ -19,6 +19,7 @@
 #include "reach.hpp"
 #include "r26.hpp"
 #include "pairing.hpp"
+#include "coarse.hpp"
 #include "../../src/nier_device.h"
 #include "../../../temporal/modes.hpp"
 
@@ -49,10 +50,13 @@ bool isGame() {
 }
 
 #define HOOKS(X) X(CreateShaderModule) X(DestroyShaderModule) X(CreateComputePipelines) X(CreateGraphicsPipelines) X(DestroyDevice) X(CmdBindPipeline) X(DestroyPipeline)
+#define TRIM_HOOKS(X) X(BeginCommandBuffer) X(ResetCommandBuffer) X(FreeCommandBuffers) X(CmdDispatch)
 #define DECLARE(name) PFN_vk##name real##name;
-HOOKS(DECLARE)
+HOOKS(DECLARE) TRIM_HOOKS(DECLARE)
 #undef DECLARE
 #include "tiles.hpp"
+bool shortLoop=false;
+#include "coarse_dispatch.hpp"
 #include "paired_pipelines.hpp"
 #include "compute.hpp"
 
@@ -128,6 +132,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint3
 
 void VKAPI_CALL DestroyDevice(VkDevice d,const VkAllocationCallbacks *a) {
     if (active && d==device) {
+        if(coarseMode){coarseReport();bound.clear();}
         auto stats=paired.stats();
         if (tiles) {
             std::fprintf(stderr,"NVR probe writers %llu readers %llu variants %u attenuation %u fallbacks %u.\n",
@@ -167,6 +172,7 @@ VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo *p, const VkAlloca
         r26Mask=active?nier::r26::mode():0;
         const char* loop=getenv("NIER_SHORT_LOOP");
         shortLoop=active && loop && !strcmp(loop,"1");
+        configureCoarse();
     }
     return r;
 }
@@ -184,6 +190,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu, const VkDeviceCreateInfo 
         if(shortLoop) { try { tiles=supportsTiles(gpu); } catch(...) { tiles=false; } }
 #define GET(name) real##name = (PFN_vk##name)next_d(*out,"vk" #name);
         HOOKS(GET)
+        if(trimDispatch){ TRIM_HOOKS(GET) }
 #undef GET
         fprintf(stderr,"NieR per-pixel shading: active, mode %d.\n",level);
 
@@ -195,7 +202,7 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice d, const char *s) {
     MATCH(GetDeviceProcAddr)
     auto real = next_d(d,s);
     if (!real) return nullptr;
-    if (active && d == device) { HOOKS(MATCH) }
+    if (active && d == device) { HOOKS(MATCH) if(trimDispatch){ TRIM_HOOKS(MATCH) } }
     return real;
 }
 PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i, const char *s) {
@@ -203,7 +210,7 @@ PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i, const char *s) {
     if (!next_i || !i) return nullptr;
     auto real = next_i(i,s);
     if (!real) return nullptr;
-    if (active) { HOOKS(MATCH) }
+    if (active) { HOOKS(MATCH) if(trimDispatch){ TRIM_HOOKS(MATCH) } }
     return real;
 }
 }

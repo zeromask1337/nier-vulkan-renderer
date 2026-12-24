@@ -38,7 +38,14 @@ with tempfile.TemporaryDirectory() as root:
     extract('../d3d11/d3d11_context.cpp','    if (m_plan && (aspectMask&VK_IMAGE_ASPECT_DEPTH_BIT)', '    if (m_depth.pending && dsv', 'depth_clear')
     extract('../d3d11/d3d11_context.cpp','        m_seedOnce=','        m_seedExt =','options')
     extract('dxvk_context.cpp','env::getEnvVar("NIER_WIND_QUERY")',' &&','wind_enabled')
-    for test in ('bridge30','bridge30_mock','bridge30_wind','bridge30_seed'):
+    extract('dxvk_context.h','    struct NierFilter {','    bool drawNierFilter(', 'filter_state')
+    extract('dxvk_context.cpp','  void DxvkContext::draw(\n','  // Keep the existing depth', 'dispatch')
+    extract('dxvk_context.cpp','  bool DxvkContext::drawNierFilter(', '  void DxvkContext::drawIndirect(', 'filter_draw')
+    extract('dxvk_context.cpp','              m_shadowSeamless = ', '              // An unset', 'seamless')
+    extract('dxvk_context.cpp','      m_nierFrame++;', '#ifdef NIER_RESOLVE_LAB', 'count_frame')
+    extract('dxvk_context.cpp','    if (m_shadowSeamless) logShadowSeamless();', '    if (m_slice.frames)', 'destroy')
+    extract('dxvk_cmdlist.cpp','    m_nvrJoin = ', '    const auto& graphicsQueue', 'join_options')
+    for test in ('shadow_seamless','bridge30','bridge30_mock','bridge30_wind','bridge30_seed'):
         sp.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-g','-fno-omit-frame-pointer',
             '-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-fsanitize=address,undefined',
             '-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(src),'-I'+str(src/'../../include/vulkan/include'),
