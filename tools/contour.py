@@ -21,6 +21,7 @@ def remap(shader):
     definitions=[]
     use=[]
     out=None
+    block=0
     for line in lines:
         w=line.split()
         if not w or w[0].startswith(';'):
@@ -30,6 +31,9 @@ def remap(shader):
         if w[0]=='OpStore':
             check(ptr[w[1]]=='Output' and out is None)
             out=w[2]
+            continue
+        if w[0] in ('OpSelectionMerge','OpBranchConditional','OpBranch'):
+            use.append(line)
             continue
         if not w[0].startswith('%'):
             check(w[0] in ('OpDecorate','OpCapability','OpMemoryModel','OpEntryPoint',
@@ -46,6 +50,8 @@ def remap(shader):
         elif op=='OpTypeInt':
             check(w[3:]==['32','0'])
             ids[t]=14
+        elif op=='OpTypeBool':
+            ids[t]=150
         elif op=='OpTypeVector':
             check(ids[w[3]]==5)
             if int(w[4])==3:
@@ -64,22 +70,32 @@ def remap(shader):
             source=w[4]
             if ptr[source]=='UniformConstant':
                 check(ids[w[3]]==104)
-                ids[t]=301
+                ids[t]=300+block
             else:
                 check(ptr[source]=='Input')
                 check(ids[w[3]]==[18,4][locations[source]])
                 ids[t]=[103,300][locations[source]]
-        elif op in ('OpFunction','OpLabel'):
+        elif op=='OpLabel':
+            if block==0:
+                ids[t]=68
+            else:
+                use.append(line)
+                if block==1:
+                    use.append('LOCAL_SAMPLER')
+            block+=1
+        elif op=='OpFunction':
             continue
         elif op in ('OpExtInst','OpImageSampleExplicitLod','OpVectorShuffle','OpCompositeExtract',
                     'OpCompositeConstruct','OpFAdd','OpFSub','OpFMul','OpFDiv','OpDot',
-                    'OpVectorTimesScalar','OpFNegate','OpCopyObject'):
+                    'OpVectorTimesScalar','OpFNegate','OpCopyObject','OpFOrdGreaterThan','OpPhi'):
             use.append(line)
         else:
             raise ValueError(line)
     check(out and out not in ids)
     ids[out]=117
     def fix(line):
+        if line=='LOCAL_SAMPLER':
+            return '%302 = OpSampledImage %104 %110 %100'
         return re.sub(r'%\d+',lambda x:'%'+str(ids.get(x.group(),int(x.group()[1:])+512)),line)
     d=[fix(l) for l in definitions]
     body=['%301 = OpSampledImage %104 %110 %100']+[fix(l) for l in use]
@@ -102,10 +118,10 @@ def encode(lines):
         at+=data[at]>>16
     return data[3],data[at:]
 
-def emit(shader,out):
+def emit(shader,out,namespace):
     d,b=remap(shader)
     defs,body=encode(d),encode(b)
-    text=['#pragma once','#include <cstdint>','namespace nvr::contour {',
+    text=['#pragma once','#include <cstdint>','namespace nvr::contour'+namespace+' {',
           'inline constexpr uint32_t bound='+str(max(defs[0],body[0]))+'u;']
     for name,words in [('definitions',defs[1]),('instructions',body[1])]:
         text.append('inline constexpr uint32_t '+name+'[]={')
@@ -118,6 +134,9 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory() as work:
         source=Path(__file__).resolve().parents[1]/'shaders/contour.frag'
         shader=Path(work)/'helper.spv'
-        subprocess.run(['glslc','--target-env=vulkan1.3','-O',source,'-o',shader],check=True)
-        subprocess.run(['spirv-val','--target-env','vulkan1.3',shader],check=True)
-        emit(shader,Path(sys.argv[1])/'contour_words.hpp')
+        for fast in (False,True):
+            args=['-DCONTOUR_FAST'] if fast else []
+            subprocess.run(['glslc',*args,'--target-env=vulkan1.3','-O',source,'-o',shader],check=True)
+            subprocess.run(['spirv-val','--target-env','vulkan1.3',shader],check=True)
+            emit(shader,Path(sys.argv[1])/('contour_fast.hpp' if fast else 'contour_words.hpp'),
+                 '::fast' if fast else '')

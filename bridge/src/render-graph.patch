@@ -1,0 +1,651 @@
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -5001,6 +5001,9 @@
+         if (a == nier::DepthTicket::Action::Skip) {
+           ++cStats->skipped;
+           cAtlas->drop = true;
++          // Only a private DEFAULT texture with no CPU access and an
++          // accepted depth-only ticket may survive the frame boundary.
++          ctx->nvrDepthOnlyAtlas(cAttachments.color[0].view->image());
+           cAttachments.color[0].view = nullptr;
+         } else if (a == nier::DepthTicket::Action::Timeout) ++cStats->timedOut;
+         else ++cStats->needed;
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -1,5 +1,6 @@
+ #include "../util/nvr_fsr.h"
+ #include "d3d11_cmdlist.h"
++#include "../dxvk/nier_graph.h"
+ #include <fstream>
+ #include "d3d11_context_imm.h"
+ #include "d3d11_device.h"
+@@ -50,6 +51,9 @@
+     if (this_thread::isInModuleDetachment())
+       return;
+
++    // Even an otherwise idle context may own the final private atlas clear.
++    if (m_shadow.mode && nier_graph::mode(env::getEnvVar("NIER_FOLD_CLEARS")) == 2)
++      EmitCs<false>([] (DxvkContext* ctx) { ctx->nvrFinishClears(); });
+     ExecuteFlush(GpuFlushType::ExplicitFlush, nullptr, true);
+     SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
+     SynchronizeDevice();
+@@ -1170,7 +1174,8 @@
+   void D3D11ImmediateContext::ExecuteFlush(
+           GpuFlushType                FlushType,
+           HANDLE                      hEvent,
+-          BOOL                        Synchronize) {
++          BOOL                        Synchronize,
++          bool                        Frame) {
+     bool synchronizeSubmission = Synchronize && m_parent->Is11on12Device();
+
+     if (synchronizeSubmission)
+@@ -1195,6 +1200,9 @@
+     }
+
+     EmitCs<false>([
++      cFrame            = Frame,
++      cDrainClears      = FlushType == GpuFlushType::ExplicitFlush ||
++                          FlushType == GpuFlushType::ImplicitSynchronization || hEvent,
+       cSubmissionFence  = m_submissionFence,
+       cSubmissionId     = submissionId,
+       cSubmissionStatus = synchronizeSubmission ? &m_submitStatus : nullptr,
+@@ -1204,6 +1212,7 @@
+     ] (DxvkContext* ctx) {
+       auto debugLabel = vk::makeLabel(0xff5959, cFlushReason.c_str());
+
++      if (cDrainClears) ctx->nvrFinishClears(cFrame);
+       ctx->signal(cSubmissionFence, cSubmissionId);
+       ctx->signal(cStagingFence, cStagingMemory);
+       ctx->flushCommandList(&debugLabel, cSubmissionStatus);
+diff --git a/src/d3d11/d3d11_context_imm.h b/src/d3d11/d3d11_context_imm.h
+--- a/src/d3d11/d3d11_context_imm.h
++++ b/src/d3d11/d3d11_context_imm.h
+@@ -207,7 +207,8 @@
+     void ExecuteFlush(
+             GpuFlushType                FlushType,
+             HANDLE                      hEvent,
+-            BOOL                        Synchronize);
++            BOOL                        Synchronize,
++            bool                        Frame = false);
+
+     void ThrottleAllocation();
+
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -407,7 +407,7 @@
+     }
+     auto finishFrame=[&] {
+       immediateContext->EndFrame(m_latency);
+-      immediateContext->ExecuteFlush(GpuFlushType::ExplicitFlush, nullptr, true);
++      immediateContext->ExecuteFlush(GpuFlushType::ExplicitFlush, nullptr, true, true);
+     };
+     if(!target)finishFrame();
+
+@@ -478,7 +478,7 @@
+
+       // Blit the D3D back buffer onto the actual Vulkan
+       // swap chain and render the HUD if we have one.
+-      auto contextObjects = ctx->beginExternalRendering();
++      auto contextObjects = ctx->beginExternalRendering(true);
+
+       cBlitter->present(contextObjects,
+         cBackBuffer, VkRect2D(),
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -299,1 +299,3 @@ D3D11CommonTexture::~D3D11CommonTexture() {
++    if (m_image && m_desc.Width == 2048 && m_desc.Height == 2048)
++      m_image->nierOwnerGone.store(true, std::memory_order_release);
+   }
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -6,6 +6,7 @@
+ #include <utility>
+
+ #include "dxvk_device.h"
++#include "nier_graph.h"
+ #include "dxvk_context.h"
+ #include "../util/util_env.h"
+ #ifdef NIER_RESOLVE_LAB
+@@ -49,6 +50,10 @@
+                 | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+               m_reduceVolume = (bits & need) == need;
+             }
++            if (m_nierShadow) {
++              m_foldClears = nier_graph::mode(env::getEnvVar("NIER_FOLD_CLEARS"));
++              m_drFast = nier_graph::mode(env::getEnvVar("NIER_DR_FAST"));
++            }
+             m_reconstruct = m_nierShadow && env::getEnvVar("NIER_DISTANCE") != "color";
+             if (m_reconstruct && m_device->features().nvFramebufferMixedSamples) {
+               auto hdr = env::getEnvVar("NIER_HDR");
+@@ -155,6 +160,14 @@
+
+
+   void DxvkContext::endFrame() {
++    nvrFinishClears(true);
++    m_atlasClear = nullptr;
++    if (unlikely((m_foldClears || m_drFast || m_cmd->nvrJoining()) && !(++m_graphFrames % 3600u)))
++      Logger::info(str::format("NVR graph frame=", m_graphFrames,
++        " clearFolds=", m_clearFolds, " clearMat=", m_clearMat, " clearDropped=", m_clearDropped,
++        " drFast=", m_drFast,
++        " joinRelHeld=", nier_graph::joinRelHeld.load(), " joinRelJoined=", nier_graph::joinRelJoined.load(),
++        " joinRelDrained=", nier_graph::joinRelDrained.load()));
+     if (unlikely(m_nvrLayout && !(++m_nvrFrames % 300u)))
+       nvrLogSync();
+     if (unlikely(m_temporal)) temporalEnd();
+@@ -281,7 +294,8 @@
+   }
+
+
+-  Rc<DxvkCommandList> DxvkContext::beginExternalRendering() {
++  Rc<DxvkCommandList> DxvkContext::beginExternalRendering(bool present) {
++    nvrFinishClears(present);
+     // Flush and invalidate everything
+     endCurrentCommands();
+     beginCurrentCommands();
+@@ -306,6 +320,10 @@
+     const Rc<DxvkImageView>&    srcView,
+     const VkOffset3D*           srcOffsets,
+           VkFilter              filter) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(srcView->image());
++      nvrTouchClear(dstView->image());
++    }
+     if (m_nierBlank && m_nierBlank->image()==dstView->image()) m_nierBlank=nullptr;
+     if (dstView)
+       twinTouch(dstView->image());
+@@ -446,6 +464,17 @@
+           VkImageAspectFlags    clearAspects,
+           VkClearValue          clearValue,
+           VkImageAspectFlags    discardAspects) {
++    if (unlikely(!m_pendingClears.empty())) {
++      if (m_pendingClears.front().carry && imageView->image() == m_pendingClears.front().op.imageView->image()
++       && clearAspects == VK_IMAGE_ASPECT_COLOR_BIT && !discardAspects) {
++        VkClearValue encoded = clearValue;
++        encoded.color = util::swizzleClearColor(clearValue.color,
++          util::invertComponentMapping(imageView->info().unpackSwizzle()));
++        if (nvrReplaceClear(imageView, clearAspects, discardAspects, encoded))
++          return;
++      }
++      nvrTouchClear(imageView->image());
++    }
+     if (m_stencilOne && imageView && imageView->image()==m_stencilOne->image() &&
+         ((clearAspects|discardAspects)&VK_IMAGE_ASPECT_STENCIL_BIT)) {
+       m_stencilOne=nullptr;
+@@ -535,6 +564,9 @@
+           VkExtent3D            extent,
+           VkImageAspectFlags    aspect,
+           VkClearValue          value) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(imageView->image());
++    }
+     if (m_nierBlank && m_nierBlank->image()==imageView->image()) m_nierBlank=nullptr;
+     if (imageView)
+       twinTouch(imageView->image());
+@@ -636,6 +668,9 @@
+           VkDeviceSize          rowAlignment,
+           VkDeviceSize          sliceAlignment,
+           VkFormat              srcFormat) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(dstImage.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==dstImage.ptr()) m_nierBlank=nullptr;
+     twinTouch(dstImage);
+     bool useFb = !formatsAreCopyCompatible(dstImage->info().format, srcFormat)
+@@ -660,6 +695,10 @@
+           VkImageSubresourceLayers srcSubresource,
+           VkOffset3D            srcOffset,
+           VkExtent3D            extent) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(srcImage.ptr());
++      nvrTouchClear(dstImage.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==dstImage.ptr()) m_nierBlank=nullptr;
+     twinTouch(dstImage);
+     twinTouch(srcImage);
+@@ -700,6 +739,9 @@
+           VkOffset3D            dstOffset,
+           VkOffset3D            srcOffset,
+           VkExtent3D            extent) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(dstImage.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==dstImage.ptr()) m_nierBlank=nullptr;
+     twinTouch(dstImage);
+     VkOffset3D loOvl = {
+@@ -773,6 +815,9 @@
+           VkImageSubresourceLayers srcSubresource,
+           VkOffset3D            srcOffset,
+           VkExtent3D            srcExtent) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(srcImage.ptr());
++    }
+     twinTouch(srcImage);
+     bool useFb = !formatsAreCopyCompatible(srcImage->info().format, dstFormat);
+
+@@ -938,6 +983,9 @@
+
+   void DxvkContext::discardImage(
+     const Rc<DxvkImage>&          image) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(image.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==image.ptr()) m_nierBlank=nullptr;
+     twinTouch(image);
+     image->nierInvalidate();
+@@ -1522,6 +1570,9 @@
+   void DxvkContext::initImage(
+     const Rc<DxvkImage>&            image,
+           VkImageLayout             initialLayout) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(image.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==image.ptr()) m_nierBlank=nullptr;
+     twinTouch(image);
+     VkImageSubresourceRange subresources = image->getAvailableSubresources();
+@@ -1715,6 +1766,7 @@
+   void DxvkContext::acquireExternalResource(
+       const Rc<DxvkPagedResource>&    resource,
+             VkImageLayout             layout) {
++    nvrFinishClears();
+     DxvkResourceAccess access;
+     access.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+     access.access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+@@ -1758,6 +1810,7 @@
+   void DxvkContext::releaseExternalResource(
+     const Rc<DxvkPagedResource>&    resource,
+           VkImageLayout             layout) {
++    nvrFinishClears();
+     spillRenderPass(true);
+     // Finish delayed restores while we still own the images. Otherwise
+     // endCurrentCommands could overwrite an explicit release layout.
+@@ -1912,6 +1965,9 @@
+           Rc<DxvkResourceAllocation>&& slice,
+     const DxvkImageUsageInfo&       usageInfo,
+           VkImageLayout             layout) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(image.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==image.ptr()) m_nierBlank=nullptr;
+     twinTouch(image);
+     VkImageUsageFlags usage = image->info().usage;
+@@ -1990,6 +2046,9 @@
+   bool DxvkContext::ensureImageCompatibility(
+     const Rc<DxvkImage>&            image,
+     const DxvkImageUsageInfo&       usageInfo) {
++    if (unlikely(usageInfo.stableGpuAddress)) {
++      nvrTouchClear(image.ptr());
++    }
+     // Check whether image usage, flags and view formats are supported.
+     // If any of these are false, we need to create a new image.
+     bool isUsageAndFormatCompatible = (image->info().usage & usageInfo.usage) == usageInfo.usage
+@@ -2405,6 +2464,10 @@
+           VkFormat                  format,
+           VkResolveModeFlagBits     mode,
+           VkResolveModeFlagBits     stencilMode) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(srcImage.ptr());
++      nvrTouchClear(dstImage.ptr());
++    }
+     if (m_stencilOne && (m_stencilOne->image()==srcImage || m_stencilOne->image()==dstImage))finishStencil();
+     if (m_nierBlank && m_nierBlank->image()==dstImage.ptr()) m_nierBlank=nullptr;
+     auto formatInfo = lookupFormatInfo(format);
+@@ -2625,6 +2688,9 @@
+     const VkImageSubresourceRange&  dstSubresources,
+           VkImageLayout             srcLayout,
+           VkImageLayout             dstLayout) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(dstImage.ptr());
++    }
+     twinTouch(dstImage);
+     this->spillRenderPass(false);
+
+@@ -2864,6 +2930,9 @@
+     const Rc<DxvkImageView>&        imageView,
+           VkImageAspectFlags        clearAspects,
+           VkClearValue              clearValue) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(imageView->image());
++    }
+     imageView->image()->nierInvalidate();
+     for (auto& entry : m_deferredClears) {
+       if (entry.imageView->matchesView(imageView)) {
+@@ -2892,6 +2961,9 @@
+   void DxvkContext::deferDiscard(
+     const Rc<DxvkImageView>&        imageView,
+           VkImageAspectFlags        discardAspects) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(imageView->image());
++    }
+     imageView->image()->nierInvalidate();
+     for (auto& entry : m_deferredClears) {
+       if (entry.imageView->matchesView(imageView)) {
+@@ -2991,15 +3063,120 @@
+   }
+
+
++  bool DxvkContext::nvrReplaceClear(const Rc<DxvkImageView>& view, VkImageAspectFlags clear,
++                                   VkImageAspectFlags discard, VkClearValue value) {
++    // At most one entry survives endFrame, always at index zero. The new
++    // value is already swizzled. Require a new ticket before carrying again.
++    if (m_foldClears != 2 || m_pendingClears.empty() || !m_pendingClears.front().carry ||
++        clear != VK_IMAGE_ASPECT_COLOR_BIT || discard)
++      return false;
++    auto& old = m_pendingClears.front();
++    auto image = view->image();
++    if (old.op.imageView->image() != image || old.handle != image->handle() ||
++        old.epoch != image->nierVersion() || image->nierOwnerGone.load(std::memory_order_acquire) ||
++        view->info().format != VK_FORMAT_R32_SFLOAT || view->info().viewType != VK_IMAGE_VIEW_TYPE_2D ||
++        !nvr_sync::whole(view->imageSubresources(), VK_IMAGE_ASPECT_COLOR_BIT) ||
++        !nvrTarget(*image) || nvrBound(image) || findOverlappingDeferredResolve(*image, view->imageSubresources()))
++      return false;
++
++    image->nierInvalidate();
++    old.op.imageView = view;
++    old.op.clearValue = value;
++    old.epoch = image->nierVersion();
++    old.carry = false;
++    ++m_clearDropped;
++    return true;
++  }
++
++
++  void DxvkContext::nvrFinishClears(bool frame) {
++    if (!m_foldClears || (m_pendingClears.empty() && m_deferredClears.empty())) return;
++    m_frameDrain = frame && m_foldClears == 2;
++    m_drainClears = true;
++    spillRenderPass(false);
++    m_drainClears = false;
++    m_frameDrain = false;
++  }
++
++
++  void DxvkContext::nvrTouchClear(DxvkImage* image) {
++    for (size_t i = 0; i < m_pendingClears.size(); ++i) {
++      if (m_pendingClears[i].op.imageView->image() != image) continue;
++      auto clear = std::move(m_pendingClears[i].op);
++      m_pendingClears.erase(m_pendingClears.begin() + i);
++      spillRenderPass(true);
++      DxvkClearBatch batch;
++      batch.add(batchClear(clear.imageView, -1, 0, clear.clearAspects, clear.clearValue));
++      performClears(batch);
++      flushBarriers();
++      ++m_clearMat;
++      return;
++    }
++  }
++
++
++  void DxvkContext::nvrConsumeClears(bool renderPass, DxvkClearBatch& batch) {
++    const auto& fb = m_state.om.framebufferInfo;
++    for (auto it = m_pendingClears.begin(); it != m_pendingClears.end(); ) {
++      const auto& clear = it->op;
++      const auto& view = clear.imageView;
++      auto image = view->image();
++      auto sub = view->imageSubresources();
++      bool overlap = renderPass && overlapsRenderTarget(*image, sub);
++      int32_t index = overlap ? fb.findAttachment(view) : -1;
++      bool exact = index >= 0 && fb.getAttachment(index).view->info().format == view->info().format &&
++        fb.getAttachment(index).view->imageSubresources() == sub;
++      const auto& info = image->info();
++      if (m_frameDrain && m_atlasClear && image == m_atlasClear)
++        it->carry = info.format == VK_FORMAT_R32_SFLOAT && info.sampleCount == 1 &&
++          info.extent.width == 2048 && info.extent.height == 2048 &&
++          clear.clearAspects == VK_IMAGE_ASPECT_COLOR_BIT && !clear.discardAspects;
++      const bool keep = m_frameDrain && it->carry && (!m_atlasClear || image == m_atlasClear);
++      auto action = nier_graph::firstUse(image->handle() == it->handle && image->nierVersion() == it->epoch,
++        (m_drainClears && !keep) || image->nierOwnerGone.load(std::memory_order_acquire) ||
++        nvrBound(image) || !nvrTarget(*image), overlap,
++        exact, fb.isFullSize(view), exact && fb.isWritable(index, clear.clearAspects));
++      if (action == nier_graph::Action::Keep) {
++        ++it;
++        continue;
++      }
++      bool fold = action == nier_graph::Action::Fold;
++      // batchClear updates depth and stencil independently, leaving the
++      // other aspect's LOAD untouched. No new attachment is ever bound.
++      batch.add(batchClear(view, fold ? index : -1, 0, clear.clearAspects, clear.clearValue));
++      m_clearFolds += fold;
++      m_clearMat += !fold;
++      it = m_pendingClears.erase(it);
++    }
++  }
++
++
+   void DxvkContext::flushClears(
+           bool                      useRenderPass) {
+     DxvkClearBatch clearBatch;
++    if (unlikely(!m_pendingClears.empty()))
++      nvrConsumeClears(useRenderPass, clearBatch);
+
+     for (const auto& clear : m_deferredClears) {
+       int32_t attachmentIndex = -1;
+
+       if (useRenderPass && m_state.om.framebufferInfo.isFullSize(clear.imageView))
+         attachmentIndex = m_state.om.framebufferInfo.findAttachment(clear.imageView);
++
++      if (unlikely(m_foldClears && !m_drainClears && attachmentIndex < 0 && m_pendingClears.size() < 8)) {
++        const auto& view = clear.imageView;
++        auto image = view->image();
++        const auto& info = image->info();
++        auto sub = view->imageSubresources();
++        if (nier_graph::candidate(info.format, info.sampleCount, info.extent, clear.clearAspects, clear.discardAspects) &&
++            nvrTarget(*image) && view->info().format == info.format && view->info().viewType == VK_IMAGE_VIEW_TYPE_2D &&
++            nvr_sync::whole(sub, image->formatInfo()->aspectMask) && !nvrBound(image) &&
++            !(clear.clearAspects & ~sub.aspectMask) && !findOverlappingDeferredResolve(*image, sub) &&
++            !(useRenderPass && overlapsRenderTarget(*image, sub))) {
++          m_pendingClears.push_back({clear, image->handle(), image->nierVersion()});
++          continue;
++        }
++      }
+
+       clearBatch.add(batchClear(clear.imageView, attachmentIndex,
+         clear.discardAspects, clear.clearAspects, clear.clearValue));
+@@ -3389,6 +3566,9 @@
+           VkDeviceSize              sourceOffset,
+           VkDeviceSize              subresourceAlignment,
+           VkFormat                  format) {
++    if (unlikely(!m_pendingClears.empty())) {
++      nvrTouchClear(image.ptr());
++    }
+     if (m_nierBlank && m_nierBlank->image()==image.ptr()) m_nierBlank=nullptr;
+     twinTouch(image);
+     // Always use framebuffer path for depth-stencil images since we know
+@@ -3732,2 +3912,3 @@
+   void DxvkContext::signalGpuEvent(const Rc<DxvkEvent>& event) {
++    nvrFinishClears();
+     this->spillRenderPass(true);
+@@ -3754,6 +3935,7 @@
+     const VkCuLaunchInfoNVX& nvxLaunchInfo,
+     const std::vector<std::pair<Rc<DxvkBuffer>, DxvkAccessFlags>>& buffers,
+     const std::vector<std::pair<Rc<DxvkImage>,  DxvkAccessFlags>>& images) {
++    nvrFinishClears();
+     // The resources in the std::vectors above are called-out
+     // explicitly in the API for barrier and tracking purposes
+     // since they're being used bindlessly.
+@@ -3798,11 +3980,13 @@
+
+
+   void DxvkContext::waitFence(const Rc<DxvkFence>& fence, uint64_t value) {
++    nvrFinishClears();
+     m_cmd->waitFence(fence, value);
+   }
+
+
+   void DxvkContext::signalFence(const Rc<DxvkFence>& fence, uint64_t value) {
++    nvrFinishClears();
+     m_cmd->signalFence(fence, value);
+   }
+
+@@ -5867,9 +6051,12 @@
+     // that constant to select the distance encoder for this exact pair.
+     const bool distance = !format && dstFormat == VK_FORMAT_R32_SFLOAT && m_distance.depth == srcImage &&
+                           srcFormat == VK_FORMAT_D24_UNORM_S8_UINT && srcImage->info().sampleCount == VK_SAMPLE_COUNT_8_BIT;
++    // Specialization ID 2 is part of the pipeline key. These three encodings
++    // are used only for the authenticated 8x D24 -> R32 color reconstruction.
++    const auto encoder = m_drFast == 1 ? VK_RESOLVE_MODE_MIN_BIT
++                       : m_drFast == 2 ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
+     DxvkMetaResolvePipeline pipeInfo = m_common->metaResolve().getPipeline(
+-      dstFormat, srcImage->info().sampleCount, depthMode,
+-      distance ? VK_RESOLVE_MODE_AVERAGE_BIT : stencilMode);
++      dstFormat, srcImage->info().sampleCount, depthMode, distance ? encoder : stencilMode);
+
+     // Create and initialize descriptor set
+     std::array<DxvkDescriptorWrite, 2> descriptors = { };
+@@ -6493,6 +6680,18 @@
+
+         if (ops.colorOps[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+           colorInfo.clearValue.color = ops.colorOps[i].clearValue;
++          if (unlikely(m_fastArea && m_foldClears && colorTarget.view->info().format == VK_FORMAT_B10G11R11_UFLOAT_PACK32)) {
++            auto image = colorTarget.view->image();
++            for (auto& crop : m_crop) if (crop.target == image) crop = {};
++            if (NierFootprint::eligible(image->info(), VK_SAMPLE_COUNT_8_BIT) &&
++                framebufferInfo.isFullSize(colorTarget.view) && nier_graph::black(colorInfo.clearValue.color)) {
++              for (auto& crop : m_crop) if (!crop.target) {
++                crop.target = image;
++                crop.epoch = image->nierVersion();
++                break;
++              }
++            }
++          }
+
+           if (m_device->perfHints().renderPassClearFormatBug
+            && colorTarget.view->info().format != colorTarget.view->image()->info().format) {
+@@ -8843,6 +9042,8 @@
+     const DxvkRelocateBufferInfo*   bufferInfos,
+           size_t                    imageCount,
+     const DxvkRelocateImageInfo*    imageInfos) {
++    if (unlikely(!m_pendingClears.empty()))
++      for (size_t i = 0; i < imageCount; ++i) nvrTouchClear(imageInfos[i].image.ptr());
+     if (!bufferCount && !imageCount)
+       return;
+
+@@ -9742,7 +9943,7 @@
+   void DxvkContext::prepareShaderReadableImages(bool renderPass) {
+     // Flush pending clears and emit barriers before potentially
+     // emitting layout transitions affecting the same images.
+-    if (!m_deferredClears.empty()) {
++    if (!m_deferredClears.empty() || !m_pendingClears.empty()) {
+       flushClears(renderPass);
+       flushBarriers();
+     }
+@@ -9883,6 +10084,11 @@
+     // For out-of-order operations we know that the resource can't have
+     // any pending accesses that would require synchronization.
+     bool needsFlush = cmdBuffer != DxvkCmdBuffer::ExecBuffer;
++
++    if (unlikely(!m_pendingClears.empty())) {
++      for (size_t i = 0; i < count; ++i)
++        if (batch[i].image) nvrTouchClear(batch[i].image);
++    }
+
+     if (cmdBuffer == DxvkCmdBuffer::ExecBuffer && flushClears) {
+       // If we need to flush any clears, we need to so *before* modifying any
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -87,6 +87,10 @@
+      * final call to \ref endRecording.
+      */
+     void endFrame();
++    void nvrFinishClears(bool frame = false);
++    void nvrDepthOnlyAtlas(DxvkImage* image) {
++      if (m_foldClears == 2) m_atlasClear = image;
++    }
+
+     /**
+      * \brief Begins latency tracking
+@@ -141,7 +145,7 @@
+      * with the objects necessary to start drawing.
+      * \returns Current command list object
+      */
+-    Rc<DxvkCommandList> beginExternalRendering();
++    Rc<DxvkCommandList> beginExternalRendering(bool present = false);
+
+     /**
+      * \brief Begins generating query data
+@@ -286,6 +290,8 @@
+             Rc<DxvkImageView>&&   view) {
+       if (unlikely(m_linear.other))
+         twinView(stages,slot,view);
++      if (unlikely(view && !m_pendingClears.empty()))
++        nvrTouchClear(view->image());
+       if (unlikely(view && !m_nvrHeld.empty()))
+         nvrBeforeDescriptor(view->image());
+       if (unlikely(m_stencilOne && view && view->image()==m_stencilOne->image()))finishStencil();
+@@ -1466,6 +1472,23 @@
+     void nvrRestoreHeld();
+     void nvrBeforeDescriptor(DxvkImage* image);
+
++    struct PendingClear {
++      DxvkDeferredClear op;
++      VkImage handle;
++      uint64_t epoch;
++      bool carry = false;
++    };
++    // These are never inline clears. Only the original list may be fed
++    // to flushClearsInline, which assumes all views are currently bound.
++    std::vector<PendingClear> m_pendingClears;
++    uint32_t m_foldClears = 0, m_drFast = 0, m_graphFrames = 0;
++    uint64_t m_clearFolds = 0, m_clearMat = 0, m_clearDropped = 0;
++    bool m_drainClears = false, m_frameDrain = false;
++    Rc<DxvkImage> m_atlasClear;
++    bool nvrReplaceClear(const Rc<DxvkImageView>& view, VkImageAspectFlags clear,
++                         VkImageAspectFlags discard, VkClearValue value);
++    void nvrTouchClear(DxvkImage* image);
++    void nvrConsumeClears(bool renderPass, DxvkClearBatch& batch);
+     std::vector<DxvkDeferredClear> m_deferredClears;
+     std::array<DxvkDeferredResolve, MaxNumRenderTargets + 1u> m_deferredResolves = { };
+
+diff --git a/src/dxvk/dxvk_image.h b/src/dxvk/dxvk_image.h
+--- a/src/dxvk/dxvk_image.h
++++ b/src/dxvk/dxvk_image.h
+@@ -422,6 +422,9 @@
+     // Count each recorded write, including repeated use in the same list.
+     std::atomic<uint64_t> m_nierWrites { 0u };
+   public:
++    // A pending view owns the image through materialization. Destruction
++    // of its D3D owner can race the CS thread, so only publish a flag here.
++    std::atomic<bool> nierOwnerGone{false};
+     void nierInvalidate() {
+       m_nierWrites.fetch_add(1, std::memory_order_relaxed);
+     }
+diff --git a/src/dxvk/shaders/dxvk_resolve_frag_f.frag b/src/dxvk/shaders/dxvk_resolve_frag_f.frag
+--- a/src/dxvk/shaders/dxvk_resolve_frag_f.frag
++++ b/src/dxvk/shaders/dxvk_resolve_frag_f.frag
+@@ -33,9 +33,30 @@
+   return depth == 1.0 ? 1.0 : (eye - 0.1) * (1.0 / 9999.9);
+ }
+
++// Even for identical depths, a sequential FP32 sum can round differently
++// from one sample by two ULPs. Reproduce the original rounding without
++// repeating a single fetch or division. Keep the two-sample edge mean.
++float uniformMean(float d) {
++  precise float z = d + d;
++  z += d;
++  z += d;
++  z += d;
++  z += d;
++  z += d;
++  z += d;
++  return z * 0.125;
++}
++
+ void main() {
+   ivec3 coord = ivec3(gl_FragCoord.xy + u_info.offset, gl_Layer);
+-  if (c_samples == 8 && c_distance == 2) {
++  if (c_samples == 8 && c_distance == 4) {
++    o_color = vec4(uniformMean(distanceAt(coord, 0)), 0.0, 0.0, 1.0);
++  } else if (c_samples == 8 && c_distance == 8) {
++    float d0 = distanceAt(coord, 0);
++    float d1 = distanceAt(coord, 1);
++    float z = d0 == d1 ? uniformMean(d0) : 0.5 * (d0 + d1);
++    o_color = vec4(z, 0.0, 0.0, 1.0);
++  } else if (c_samples == 8 && c_distance == 2) {
+     float z = 0.0;
+     for (int i = 0; i < 8; ++i)
+       z += distanceAt(coord, i);

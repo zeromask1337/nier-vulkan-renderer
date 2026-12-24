@@ -59,6 +59,21 @@ VkResult makePair(VkDevice d,VkPipelineBindPoint point,VkPipeline* out,
     return alt<0?alt:VK_ERROR_INITIALIZATION_FAILED;
 }
 
+// Direct HDR has already lowered the fragment inputs to centroid. Its
+// 1x color / 8x depth pipeline never enters Variant::prepare's conversion.
+// Require the bridge's exact mixed-sample contract and a known reader.
+bool directReader(const VkGraphicsPipelineCreateInfo& p){
+    auto r=static_cast<const VkPipelineRenderingCreateInfo*>(p.pNext);
+    if(!r || r->sType!=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO || r->colorAttachmentCount!=1 ||
+       !r->pColorAttachmentFormats || *r->pColorAttachmentFormats!=VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+       p.stageCount!=2 || !p.pColorBlendState || p.pColorBlendState->attachmentCount!=1 ||
+       p.pMultisampleState->sampleShadingEnable)return false;
+    auto c=static_cast<const VkAttachmentSampleCountInfoNV*>(r->pNext);
+    return c && c->sType==VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV && !c->pNext &&
+        c->colorAttachmentCount==1 && c->pColorAttachmentSamples && *c->pColorAttachmentSamples==VK_SAMPLE_COUNT_1_BIT &&
+        c->depthStencilAttachmentSamples==VK_SAMPLE_COUNT_8_BIT;
+}
+
 // Recognise raw and structured accesses, including shader layouts emitted
 // with NV_raw_access_chains disabled. Validate both loads before changing one.
 VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
@@ -101,6 +116,11 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                     if(!attenuations.fetch_add(1) && single)
                         std::fprintf(stderr,"NVR single-sample light attenuation active.\n");
                 }
+                const unsigned mask=r26Mask;
+                std::vector<uint32_t> edited;
+                const bool tier=mask && ms && ms->rasterizationSamples==VK_SAMPLE_COUNT_8_BIT &&
+                    !ms->alphaToCoverageEnable && !ms->alphaToOneEnable &&
+                    (allowed || directReader(*p)) && nier::r26::rewrite(v,mask,edited);
                 auto mod=*m;
                 mod.codeSize=v.size()*sizeof(uint32_t);
                 mod.pCode=v.data();
@@ -109,6 +129,22 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                 auto alt=*p;
                 alt.pStages=stages.data();
                 return makePair(d,graphics,out,a,original,[&](VkPipeline* fast){
+                    if(tier){
+                        mod.pCode=edited.data();
+                        mod.codeSize=edited.size()*sizeof(uint32_t);
+                        auto result=realCreateGraphicsPipelines(d,c,1,&alt,nullptr,fast);
+                        if(result==VK_SUCCESS){
+                            static std::atomic<unsigned> hits{};
+                            if(!hits.fetch_add(1))std::fprintf(stderr,"NVR R26 mask %u active.\n",mask);
+                            return result;
+                        }
+                        if(result==VK_ERROR_DEVICE_LOST || result==VK_ERROR_OUT_OF_HOST_MEMORY ||
+                           result==VK_ERROR_OUT_OF_DEVICE_MEMORY)return result;
+                        if(*fast)realDestroyPipeline(d,*fast,nullptr);
+                        *fast={};
+                        mod.pCode=v.data();mod.codeSize=v.size()*sizeof(uint32_t);
+                        std::fprintf(stderr,"NVR R26 mask %u rejected, retrying compact reader.\n",mask);
+                    }
                     return realCreateGraphicsPipelines(d,c,1,&alt,nullptr,fast);
                 });
             }

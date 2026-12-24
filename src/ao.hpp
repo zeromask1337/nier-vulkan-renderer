@@ -12,8 +12,9 @@ using W=uint32_t;
 using Code=std::vector<W>;
 using Input=std::span<const W>;
 inline constexpr std::string_view smoothId="1a8b62f77edaf12a8d7b06967415d558245a4da247d71d9b5c593cf325872e1a";
+inline constexpr std::string_view upsampleId="31c2b4b694a5b7e0ca458d66c5289c3574fe57820fb7a54b9ef748bd53bbe4c6";
 
-// Ordinals in this exact smoothing module
+// The two exact modules use different layouts and ID spaces. Ordinals below
 // correspond to spirv-dis --raw-id (five header lines). Only the live module
 // supplies the texture, coordinate, conversion and accumulation instructions.
 struct Edit {
@@ -22,9 +23,9 @@ struct Edit {
     Code dst;
     W next{};
     explicit Edit(Input words):src(words) {}
-    bool index() {
-        if(src.size_bytes()!=6404 || src[0]!=spv::MagicNumber ||
-           src[3]!=264u) return false;
+    bool index(bool smooth) {
+        if(src.size_bytes()!=(smooth?6404:4768) || src[0]!=spv::MagicNumber ||
+           src[3]!=(smooth?264u:199u)) return false;
         next=src[3];
         size_t i=6;
         unsigned taps=0;
@@ -36,7 +37,7 @@ struct Edit {
             p+=n;
         }
         at[i]=src.size();
-        return i==332u && taps==8u;
+        return i==(smooth?332u:268u) && taps==(smooth?8u:5u);
     }
     bool is(size_t line,spv::Op op,std::initializer_list<W> args) const {
         const W* a=src.data()+at[line];
@@ -85,6 +86,25 @@ struct Edit {
             is(319,OpExtInst,{7,257,57,GLSLstd450Fma,245,256,240}) &&
             is(321,OpFDiv,{7,259,257,258});
     }
+    bool upsamplePattern() const {
+        using namespace spv;
+        if(!is(48,OpDecorate,{16,DecorationDescriptorSet,1}) ||
+           !is(49,OpDecorate,{16,DecorationBinding,0}) ||
+           !is(89,OpConstant,{7,29,0x03aa2425}) || !is(90,OpConstant,{7,30,0x3f800000}) ||
+           !is(159,OpCompositeExtract,{7,93,92,0}) || !is(195,OpLoad,{14,129,16}) ||
+           !is(196,OpInBoundsAccessChain,{74,130,77,22}) ||
+           !is(264,OpFDiv,{7,198,197,196})) return false;
+        // The four chains must use the same depth, dp2, epsilon and numerator.
+        for(auto [line,id]:std::array<std::pair<W,W>,4>{{{209,143},{224,158},{240,174},{256,190}}}) {
+            if(!is(line,OpFunctionCall,{7,id,45,id-1,28}) ||
+               !is(line+1,OpFSub,{7,id+1,93,id}) ||
+               !is(line+2,OpExtInst,{7,id+2,56,GLSLstd450FAbs,id+1}) ||
+               !is(line+3,OpFAdd,{7,id+3,id+2,29}) ||
+               !is(line+4,OpFDiv,{7,id+4,30,id+3})) return false;
+        }
+        return true;
+    }
+
     void smooth() {
         using namespace spv;
         constexpr W u=5,f=7,boolean=93,one=29,zero=30;
@@ -152,13 +172,46 @@ struct Edit {
         weighted(302,6,wp2); weighted(319,6,wp3); weighted(321,4,den);
         copy(322,331);
     }
+    void upsample() {
+        using namespace spv;
+        // The identity R8 input supplies +0 in both depth lanes. For
+        // normalized depth all four reciprocal weights are finite, equal
+        // and positive. The four parity products add to exactly 16.
+        copy(1,119);
+        W inv16=value(OpConstant,7,{0x3d800000});
+        W limit=value(OpConstant,5,{0x3f800000});
+        // Keep the five implicit samples, original UVs and far return.
+        copy(120,204); copy(207,207); copy(215,218); copy(221,222);
+        copy(233,236); copy(248,251); copy(254,254);
+        W bits=value(OpBitcast,5,{93});
+        W normal=value(OpULessThanEqual,62,{bits,limit});
+        W quick=next++,slow=next++,merge=next++;
+        emit(OpSelectionMerge,{merge,SelectionControlDontFlattenMask});
+        emit(OpBranchConditional,{normal,quick,slow});
+        emit(OpLabel,{quick});
+        W sum=value(OpFMul,7,{152,155});
+        sum=value(OpExtInst,7,{56,GLSLstd450Fma,141,138,sum});
+        sum=value(OpExtInst,7,{56,GLSLstd450Fma,156,170,sum});
+        sum=value(OpExtInst,7,{56,GLSLstd450Fma,188,185,sum});
+        W result=value(OpFMul,7,{sum,inv16});
+        emit(OpBranch,{merge});
+        emit(OpLabel,{slow});
+        copy(205,206); copy(208,214); copy(219,220); copy(223,232);
+        copy(237,247); copy(252,253); copy(255,264);
+        emit(OpBranch,{merge});
+        emit(OpLabel,{merge});
+        W red=value(OpPhi,7,{result,quick,198,slow});
+        emit(OpStore,{20,red});
+        copy(266,267);
+    }
 };
-inline bool rewrite(Input src,Code& out) noexcept {
+inline bool rewrite(Input src,bool smooth,Code& out) noexcept {
     try {
         Edit edit(src);
-        if(!edit.index() || digest(src.data(),src.size_bytes()).data()!=smoothId ||
-           !edit.smoothingPattern())return false;
-        edit.smooth();
+        if(!edit.index(smooth) || digest(src.data(),src.size_bytes()).data()!=(smooth?smoothId:upsampleId) ||
+           !(smooth?edit.smoothingPattern():edit.upsamplePattern())) return false;
+        if(smooth) edit.smooth(); else edit.upsample();
+        if(!smooth)edit.dst[1]=0x00010500;
         edit.dst[3]=edit.next;
         out.swap(edit.dst);
         return true;

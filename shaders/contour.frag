@@ -14,6 +14,13 @@ float light(vec3 p) {
 void main() {
     vec3 n=textureLod(scene,uv-vec2(0,pixel.y),0).rgb;
     vec3 s=textureLod(scene,uv+vec2(0,pixel.y),0).rgb;
+#ifdef CONTOUR_FAST
+    // A lower bound for contrast, and an upper bound for slope. All
+    // samples here are at explicit LOD. Reconverge before the grade.
+    float vertical=abs(light(n)-light(s));
+    vec3 dest=original.rgb;
+    if(vertical>max(.012,max(light(n),light(s))*.1125)) {
+#endif
     vec3 e=textureLod(scene,uv+vec2(pixel.x,0),0).rgb;
     vec3 w=textureLod(scene,uv-vec2(pixel.x,0),0).rgb;
     vec3 c=original.rgb;
@@ -32,7 +39,13 @@ void main() {
     float a=clamp((slope-contrast)*2.0/max(.001,range),0.0,1.0);
     float strength=min(1.,(.13+l*2.)/max(.001,range));
     vec3 average=(n+s+e+w)*.25;
-    vec3 dest=fma(vec3(.56*a*strength),average-c,c);
+#ifndef CONTOUR_FAST
+    vec3 dest;
+#endif
+    dest=fma(vec3(.56*a*strength),average-c,c);
+#ifdef CONTOUR_FAST
+    }
+#endif
     // The target instruction has precisely three RGB users.
     filtered=vec4(dest,1.0);
 }

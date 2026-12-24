@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 release=$(realpath -e "${1:?pass directory with clean bin/, check-gpu and licenses/}")
 stage=$(mktemp -d ../.nvr-pack.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
-p="$stage/nier-vulkan-2.8"
+p="$stage/nier-vulkan-2.9"
 mkdir -p "$p"/{packaging,bridge/{src,bin,licenses}}
 cp packaging/{run.sh,install.sh,README.md,NOTICES.md} "$p/"
 cp packaging/check-gpu.cpp "$release/check-gpu" "$p/packaging/"
@@ -19,7 +19,7 @@ python3 -B - "$p" <<'PY'
 from pathlib import Path
 import sys,zipfile
 p=Path(sys.argv[1])
-name="NieR-Vulkan-2.8-Proton.zip"
+name="NieR-Vulkan-2.9-Proton.zip"
 paths=('/home/','/run/','/tmp/','na-render',str(Path.home()))
 forbidden=[path.encode(codec) for path in paths for codec in ('utf-8','utf-16le')]
 with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
@@ -31,4 +31,4 @@ with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compress
         z.write(f,f.relative_to(p.parent))
 (p.parent/name).replace(Path.cwd().parent/name)
 PY
-(cd ..;sha256sum NieR-Vulkan-2.8-Proton.zip >NieR-Vulkan-2.8-SHA256SUMS)
+(cd ..;sha256sum NieR-Vulkan-2.9-Proton.zip >NieR-Vulkan-2.9-SHA256SUMS)

@@ -234,7 +234,7 @@
  
 --- a/src/dxvk/dxvk_cmdlist.h
 +++ b/src/dxvk/dxvk_cmdlist.h
-@@ -1276,6 +1276,11 @@
+@@ -1286,6 +1286,11 @@
        }
      }
  

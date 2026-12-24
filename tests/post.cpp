@@ -36,8 +36,8 @@ static void VKAPI_CALL release(VkDevice,VkShaderModule,const VkAllocationCallbac
 static void VKAPI_CALL bind(VkCommandBuffer,VkPipelineBindPoint,VkPipeline p){events.push_back(p);}
 
 static fs::path inputs;
-static constexpr const char* postNames[]={"R50","R14","R13"};
-static constexpr unsigned bits[]={1,2,8};
+static constexpr const char* postNames[]={"R50","R14","R13","R16"};
+static constexpr unsigned bits[]={1,2,8,4};
 struct Fixture {
     unsigned index;
     bool lut;
@@ -154,7 +154,7 @@ struct Fixture {
         for(auto s:{sampler,other})assert(CreateSampler(d,&si,nullptr,&s)==VK_SUCCESS);
         samplerWrite();
         assert(CreateGraphicsPipelines(d,nullptr,1,&p,nullptr,&pipeline)==VK_SUCCESS && pipeline==app && !modules);
-        if(pipelines==2){
+        if(pipelines==2 && !v->motion->inputs.contour){
             Code reference;
             assert(post::rewrite(words[1],bits[index],reference) && emitted==reference);
         }
@@ -204,9 +204,9 @@ static void toggleMatrix(){
         if(inputs.empty())continue;
         for(unsigned i=0;i<std::size(bits);i++){
             Fixture f(i);
-            assert(f.v->motion->postMode==(mode&11) && unsigned(f.v->motion->cascadeMode)==c);
+            assert(f.v->motion->postMode==((mode&11)|post::upsampleBit) && unsigned(f.v->motion->cascadeMode)==c);
             f.init();f.record();
-            if(mode&bits[i]){
+            if(i==3 || (mode&bits[i])){
                 assert(pipelines==2);
                 f.expect(true);f.expect(false,3);
             }else{
@@ -216,7 +216,7 @@ static void toggleMatrix(){
         }
     }
     std::puts("PASS default cascade=1, post=11, opt-outs, invalid controls and 48 switch combinations");
-    if(!inputs.empty())std::puts("PASS all switch combinations on three post shader pairs and original pipeline restoration");
+    if(!inputs.empty())std::puts("PASS all switch combinations on four post shader pairs and original pipeline restoration");
 }
 
 static void state(unsigned i){
@@ -366,7 +366,72 @@ static void aoGuards(unsigned i){
     f.vi.components={VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_G,VK_COMPONENT_SWIZZLE_B,VK_COMPONENT_SWIZZLE_A};
     f.init();f.record();f.expect(true);
 }
+static void fused(bool fast,bool reuse,const fs::path& out){
+    Fixture f(0);
+    auto& m=*f.v->motion;
+    m.inputs.contour=m.inputs.supported=true;
+    f.init();
+    auto h=handle<VkImage>(410);
+    auto v=handle<VkImageView>(510);
+    f.ci.extent={2560,1440,1};f.ci.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    f.vi.format=f.ci.format;f.vi.image=h;
+    CreateImage(f.d,&f.ci,nullptr,&h);CreateImageView(f.d,&f.vi,nullptr,&v);
+    bool active=fast&&reuse;
+    assert(pipelines==2+active);
+    Code ref,lut;
+    if(active)assert(post::rewrite(f.words[1],1,lut));
+    assert(contour::apply(active?lut:f.words[1],ref,fast,active) && ref==emitted);
+    save(out/(active?"R50_fused.spv":fast?"R50_fast.spv":"R50_contour.spv"),emitted);
+    VkDescriptorImageInfo scene{nullptr,v,readOnly};
+    for(unsigned test=0;test<(active?6u:5u);++test){
+        CmdBindPipeline(f.cmd,graphics,app);
+        VkWriteDescriptorSet w[]={f.w[0],f.w[0],f.w[1]};
+        w[0].dstBinding=0;w[0].pImageInfo=&scene;
+        f.tex[1].imageView=test==1?aliasView:view;
+        f.tex[1].imageLayout=test==2?VK_IMAGE_LAYOUT_GENERAL:readOnly;
+        f.push[3]=test==3?8:7;
+        f.push[2]=test==4?99:7;
+        UpdateDescriptorSets(f.d,3,w,0,nullptr);
+        VkDescriptorSet sets[]={heap,sources};
+        CmdBindDescriptorSets(f.cmd,graphics,layout,0,2,sets,0,nullptr);
+        f.pushSlots();
+        if(test==5)DestroyImageView(f.d,v,nullptr);
+        CmdDraw(f.cmd,4,1,0,0);
+        assert(m.contourDraws==std::min(test+1,4u) && m.fusedDraws==unsigned(active));
+    }
+}
+
+static void fastPaths(const fs::path& output){
+    for(auto key:{"NIER_CONTOUR_FAST","NIER_AO_FAST"}){
+        unsetenv(key);assert(post::fastEnabled(key));
+        for(auto bad:{""," 1","-1","1 ","1a","2","3","0x1","4294967296"}){
+            setenv(key,bad,1);assert(!post::fastEnabled(key));
+        }
+        unsetenv(key);
+    }
+    fused(true,true,output);
+    for(unsigned mode=0;mode<16;mode++)for(unsigned i=0;i<4;++i){
+        setenv("NIER_POST_OPT",std::to_string(mode).c_str(),1);
+        setenv("NIER_AO_FAST",i&1?"1":"0",1);
+        setenv("NIER_CONTOUR_FAST",i&2?"1":"0",1);
+        for(unsigned pass:{2u,3u}){
+            Fixture f(pass);
+            auto& m=*f.v->motion;
+            assert(m.aoFast==bool(i&1) && m.contourFast==bool(i&2));
+            assert(!m.inputs.contour);
+            bool active=pass==2?bool(mode&8):bool(i&1);
+            f.init();f.record();
+            if(active)f.expect(true);
+            else {assert(pipelines==1 && emitted.empty());f.bypass();}
+        }
+        fused(i&2,mode&1,output);
+    }
+    puts("PASS 64 post, AO and contour combinations, fusion, fallback and opt-outs");
+}
+
 int main(int argc,char** argv){
+    unsetenv("NIER_CONTOUR_FAST");
+    unsetenv("NIER_AO_FAST");
     if(argc>1)inputs=argv[1];
     toggleMatrix();
     if(inputs.empty())return 0;
@@ -377,4 +442,5 @@ int main(int argc,char** argv){
         if(i)aoGuards(i);
         std::printf("PASS %s pipeline, descriptor, push, lifetime and draw guards\n",postNames[i]);
     }
+    if(argc==3)fastPaths(argv[2]);
 }

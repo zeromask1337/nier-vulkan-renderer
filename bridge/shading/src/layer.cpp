@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include "packing.hpp"
 #include "reach.hpp"
+#include "r26.hpp"
 #include "pairing.hpp"
 #include "../../src/nier_device.h"
 #include "../../../temporal/modes.hpp"
@@ -28,6 +29,7 @@ PFN_vkGetDeviceProcAddr next_d;
 VkInstance inst;
 VkDevice device;
 bool active;
+unsigned r26Mask{};
 int level; // 0 original, 1 shaders without discard, 2 all matched shaders
 std::atomic<unsigned> changes{0}, fallbacks{0};
 
@@ -162,6 +164,7 @@ VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo *p, const VkAlloca
         auto mode=getenv("NIER_SHADING");
         level = mode && !strcmp(mode,"full") ? 2 : mode && !strcmp(mode,"solid") ? 1 : 0;
         active = isGame() && level;
+        r26Mask=active?nier::r26::mode():0;
         const char* loop=getenv("NIER_SHORT_LOOP");
         shortLoop=active && loop && !strcmp(loop,"1");
     }

@@ -58,6 +58,7 @@ patch --batch --fuzz=0 -p1 < "$base/src/streaming.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/window.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/companion.patch"
 patch --batch --no-backup-if-mismatch --fuzz=0 -p1 < "$base/src/menu.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/render-graph.patch"
 as --64 -o "$work/screen.o" "$base/src/screen.s"
 ld -T "$base/src/screen.ld" -o "$out/screen.bin" "$work/screen.o"
 cp "$base/src/nier_window.h" src/dxgi/
@@ -66,7 +67,7 @@ cp "$base"/../temporal/{graph,motion,api,input_views,interface,taau}.hpp \
     "$base"/../temporal/generated/{fsr_*,taau_shaders}.hpp src/dxvk/temporal/
 cp "$base"/../temporal/bridge.hpp src/dxvk/temporal.hpp
 cp "$base"/../temporal/modes.hpp src/util/nvr_fsr.h
-cp "$base"/src/nier_{device,sync,vertex}.h src/dxvk/
+cp "$base"/src/nier_{device,graph,sync,vertex}.h src/dxvk/
 cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
 cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,transform_cache,views}.h src/d3d11/

@@ -3,8 +3,8 @@
 int main(int argc,char** argv){
     assert(argc>=3);
     const fs::path inputs=argv[1],outputs=argv[2];
-    for(unsigned bit:{1u,2u,8u}){
-        std::string name=bit==1?"R50":bit==2?"R14":"R13";
+    for(unsigned bit:{1u,2u,8u,4u}){
+        std::string name=bit==1?"R50":bit==2?"R14":bit==8?"R13":"R16";
         auto src=load(inputs/(name+"_BASE.spv"));
         Code dst;
         assert(nvr::post::rewrite(src,bit,dst));

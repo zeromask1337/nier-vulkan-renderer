@@ -56,7 +56,7 @@ protected:
             // particular LUT format. AO additionally needs a single mip and layer.
             post=postMode&1;
             if(single && p.format==VK_FORMAT_R32_SFLOAT)post|=postMode&8;
-            if(single && p.format==VK_FORMAT_R8_UNORM)post|=postMode&2;
+            if(single && p.format==VK_FORMAT_R8_UNORM)post|=postMode&(2|4);
         }
         if(!bilateral && !cascade && !post)return;
         images[handle]={p.format,full,bilateral,cascade,post,handle,{p.extent.width,p.extent.height}};
@@ -129,6 +129,12 @@ public:
         depth=p->second.t0;
         atlas=p->second.t1;
         return true;
+    }
+    bool gradeSource(VkDescriptorSet set) const {
+        auto i=sets.find(set);
+        if(i==sets.end())return false;
+        auto src=live(i->second.t0);
+        return src && src->bilateral && src->native && src->format==VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     }
     bool postSources(VkDescriptorSet set,unsigned bit) const {
         auto p=sets.find(set);

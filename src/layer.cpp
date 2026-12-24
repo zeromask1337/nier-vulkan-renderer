@@ -96,8 +96,12 @@ struct Device {
                     wiped(W::map),wiped(W::destroy));
             }
             const auto& post=motion->postStats;
+            if(motion->aoFast || motion->inputs.contour)
+                fprintf(stderr,"NVR ao=%u r16=%" PRIu64 "/%" PRIu64 " contourFast=%u fused=%" PRIu64 "\n",
+                    unsigned(motion->aoFast),post[3].draws.load(),post[3].fallback.load(),
+                    unsigned(motion->inputs.contour && motion->contourFast),motion->fusedDraws.load());
             fprintf(stderr,"NVR post mode=%u r50=%" PRIu64 "/%" PRIu64 " r14=%" PRIu64 "/%" PRIu64
-                " r13=%" PRIu64 "/%" PRIu64 "\n",motion->postMode,
+                " r13=%" PRIu64 "/%" PRIu64 "\n",motion->postMode&post::enabled,
                 post[0].draws.load(),post[0].fallback.load(),post[1].draws.load(),post[1].fallback.load(),
                 post[2].draws.load(),post[2].fallback.load());
         }

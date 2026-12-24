@@ -35,13 +35,13 @@ case "${NIER_FOG:-full}" in
     full|half|compact) ;;
     *) echo "NIER_FOG accepts full, half or compact" >&2; exit 2 ;;
 esac
-case "${NIER_DISTANCE:-color}" in
+export NIER_DISTANCE="${NIER_DISTANCE:-depth}"
+case "$NIER_DISTANCE" in
     color|depth) ;;
     *) echo "NIER_DISTANCE accepts color or depth" >&2; exit 2 ;;
 esac
 case "${NIER_HDR:-full}" in
-    full) ;;
-    coverage|direct) export NIER_DISTANCE=depth ;;
+    full|coverage|direct) ;;
     *) echo "NIER_HDR accepts full, coverage or direct" >&2; exit 2 ;;
 esac
 bridge="$base/bridge/run.sh"

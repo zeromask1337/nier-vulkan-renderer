@@ -16,38 +16,65 @@ geometry=()
 extra=()
 if [[ -n ${NVR_TEST_POST:-} ]]; then
     mkdir "$temp/post-ir"
-    post=("$NVR_TEST_POST")
+    post=("$NVR_TEST_POST" "$temp/post-ir")
     extra=(post_ir ao_math pack)
 fi
 if [[ -n ${NVR_TEST_GEOMETRY:-} ]]; then
     geometry=("$NVR_TEST_GEOMETRY" "${NVR_TEST_R07:?supply the R07 event map}")
 fi
+if [[ -n ${NVR_TEST_R26:-} ]]; then
+    mkdir "$temp"/{readers-ir,direct-input}
+    python3 -B - "$NVR_TEST_R26/rewrite.csv" > "$temp/readers" <<'PYTHON'
+import csv, sys
+with open(sys.argv[1]) as f:
+    for row in csv.DictReader(f):
+        print(*(row[k] for k in ('tag','rank','mask','profile','cube','original','compiled')))
+PYTHON
+    extra+=(r26 r26_probe)
+    if [[ -n ${NVR_TEST_SLOTS:-} ]]; then extra+=(r26_light); fi
+fi
+if [[ -n ${NVR_TEST_SLOTS:-} ]]; then extra+=(post_math); fi
 for test in modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync cascade post seed_ext "${extra[@]}"; do
     echo "Testing $test"
-    "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
+    math=()
+    case "$test" in r26_probe|r26_light|post_math|ao_math) math=(-ffp-contract=off -march=native);; esac
+    "${CXX:-g++}" "${flags[@]}" "${math[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
     case "$test" in
         post) "$temp/$test" "${post[@]}" ;;
         seed_ext) "$temp/$test" "${geometry[@]}" ;;
-        post_ir|ao_math) "$temp/$test" "$NVR_TEST_POST" "$temp/post-ir" ;;
+        post_ir) "$temp/$test" "$NVR_TEST_POST" "$temp/post-ir" ;;
+        ao_math)
+            "$temp/$test" "$NVR_TEST_POST" "$temp/post-ir"
+            "$temp/$test" "$NVR_TEST_POST" "$temp/post-ir" "$temp/post-ir/R16.spv" ;;
+        r26) "$temp/$test" "$temp/readers" "$temp/readers-ir" ;;
+        r26_probe) "$temp/$test" "$NVR_TEST_R26/spv" "$temp/direct-input" "$temp/readers-ir" ;;
+        r26_light) "$temp/$test" "$NVR_TEST_R26/spv" "$temp/readers-ir" "$NVR_TEST_SLOTS/light21/private" ;;
+        post_math) "$temp/$test" "$NVR_TEST_SLOTS" ;;
         pack) "$temp/$test" "$temp/packed" "$NVR_TEST_POST"/R{13,14,50}_BASE.spv ;;
         *) "$temp/$test" ;;
     esac
 done
-if (( ${#post[@]} )); then
-    for binary in "$temp"/post-ir/*.spv; do
-        spirv-val --target-env vulkan1.3 --scalar-block-layout "$binary"
-        echo "PASS spirv-val ${binary##*/}"
-    done
-fi
+for binary in "$temp"/{post-ir,readers-ir}/*.spv; do
+    [[ -e "$binary" ]] || continue
+    spirv-val --target-env vulkan1.3 --scalar-block-layout "$binary"
+    # The unmodified v2.8 post rewrites retain the input SPIR-V 1.6 header.
+    case "${binary##*/}" in
+        R26_*|R16.spv|R50_fast.spv|R50_fused.spv)
+            spirv-val --target-env vulkan1.2 --scalar-block-layout "$binary" ;;
+    esac
+    echo "PASS spirv-val ${binary##*/}"
+done
 for binary in "$temp"/*.spv; do
     cmp "$binary" "build/${binary##*/}"
 done
 cmp "$temp/shaders.hpp" build/shaders.hpp
+cmp "$temp/contour_fast.hpp" build/contour_fast.hpp
 cmp "$temp/contour_words.hpp" build/contour_words.hpp
 cmp "$temp/nvr.json" build/nvr.json
 cmp "$temp/bridge/nier.json" bridge/shading/build/nier.json
 test "$(./run.sh)" = "\"$PWD/run.sh\" %command%"
 if NIER_VK_RENDERER=invalid ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
+if NIER_DISTANCE=typo ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
 if NIER_FSR=typo ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi
 for option in NIER_STREAMING NIER_GEOMETRY_CACHE NIER_FSR_ATTENUATION NIER_FSR_DIRECT NIER_FSR_MENU NIER_FSR_LIGHTING NIER_FSR_DEPTH NIER_KEEP_WINDOW NIER_FSR_REACTIVE NIER_COMPANIONS NIER_FSR_BATCH NIER_FSR_FOG; do
     if env "$option=typo" ./run.sh /usr/bin/true 2>/dev/null; then exit 1; fi

@@ -2,7 +2,7 @@
 
 Experimental Vulkan rendering and temporal upscaling for **NieR:Automata** on Linux with Steam and Proton. The project includes a DXVK patch set, Vulkan layers, shaders, a launcher and profiling tools.
 
-**Version 2.8** adds three guarded, bit-exact GPU optimizations enabled by default on top of v2.7: guarded `SAFE9_BOTH` cascade shadow-mask filtering with vertex-buffer relocation tracking (`NIER_CASCADE_FAST=1`, opt-out `=0`), guarded post-processing shader rewrites for `R50` LUT reuse, `R14/R15` unit-step bilateral AO blur, and `R13` batched LOD0 SSAO (`NIER_POST_OPT=11`, opt-out `=0`), and extended near rigid depth-only occluder seeds in `R07` (`NIER_SEED_EXT=1`, opt-out `=0`). In interleaved ABBA testing at native 2560×1440 High (strictly unmodified 8× MSAA color, FSR Off) on a GTX 980 Ti, v2.8 lifted throughput from **136.81 → 138.50 FPS (+1.23%, 5.46× stock; peak 145.25 FPS / 5.72× stock in Sweep #3B)**, cut `R10` cascade shadow-mask GPU time by **−31.2%** (`314.7 → 216.5 µs`), cut Non-R32 GPU time by **−0.137 ms/frame** (`7.148 → 7.011 ms`; `−0.149 ms` dense), and reduced P99 frame intervals (`8.73 → 8.61 ms`) with zero sample-shading draws (`0/355,241`) and zero new gameplay Vulkan validation diagnostics. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
+**Version 2.9** adds eight guarded GPU optimizations enabled by default while preserving full 8× MSAA HDR (`B10G11R11`) and PlatinumGames' art direction: default D24 depth reconstruction (`NIER_DISTANCE=depth`, opt-out `=color`), 2-sample depth reconstruction (`NIER_DR_FAST=2`, opt-out `=0`), cropped skin resolves (`NIER_FAST_AREA=1`, opt-out `=0`), render-pass clear folding and unread `R01` atlas clear elision (`NIER_FOLD_CLEARS=2`, opt-out `=0`), adjacent release-barrier coalescing (`NIER_JOIN_RELEASE=1`, opt-out `=0`), guarded `R26` compact lighting math + 48-instruction GI tangent-frame bypass (`NIER_R26_FAST=6`, opt-out `=0`), `R16` AO upsample reciprocal cancellation (`NIER_AO_FAST=1`, opt-out `=0`), and fast fused contour filtering when `NIER_CONTOUR=1` (`NIER_CONTOUR_FAST=1`, opt-out `=0`). In interleaved ABBA testing at native 2560×1440 High (Full 8× MSAA, FSR Off) on a GTX 980 Ti, v2.9 lifted throughput from **146.06 → 158.50 FPS (+12.44 FPS / +8.52%, 6.25× stock 25.38 FPS; peak 159.75 FPS / 6.30× stock in B2; opt-in `NIER_HDR=direct NIER_CONTOUR=0` hit 164.25 FPS / 6.47× stock)**, cut Non-R32 GPU time by **−0.639 ms/frame** (`6.786 → 6.147 ms`; `−0.638 ms` dense; Whole frame `7.324 → 6.400 ms`, `−0.924 ms` including `−0.285 ms` R32 effects variance), eliminated **−2,787 `vkCmdPipelineBarrier2` calls per 100 frames**, and reduced P99 frame intervals (`7.98 → 7.44 ms`) with zero sample-shading draws (`0/356,512`) and zero new gameplay Vulkan validation signatures. Set `NIER_TEMPORAL=fsr3` for FidelityFX FSR 3.1. The in-game menu retains the FSR label for both backends. See the [temporal implementation](temporal/) and [third-party notices](packaging/NOTICES.md).
 
 ## Build from source
 
@@ -62,6 +62,20 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 | `NIER_CASCADE_FAST=0` | Disable guarded `SAFE9_BOTH` cascade shadow-mask filtering (default `1`; `2` forces `SAFE9` without strip fast path). |
 | `NIER_POST_OPT=0` | Disable guarded `R50` LUT reuse, `R14/R15` unit-step AO blur, and `R13` batched LOD0 SSAO rewrites (default `11`). |
 | `NIER_SEED_EXT=0` | Disable extended near compact rigid depth-only occluder seeds in `R07` (default `1`). |
+| `NIER_DISTANCE=color` | Restore the 8× R32_SFLOAT distance buffer (default `depth` reconstructs distance from D24). |
+| `NIER_FAST_AREA=0` | Restore full-screen R18 and R25 resolves (default `1` crops skin resolves to the tracked region). |
+| `NIER_FOLD_CLEARS=0` | Issue separate clears (default `2` folds R02→R09, R03→R26, R04+R05→R17 and lazily drops unread R01 clears; `1` drains R01 each frame). |
+| `NIER_DR_FAST=0` | Average all eight depth samples (default `2` uses samples 0 and 1, exact for uniform depth; `1` uses sample 0). |
+| `NIER_JOIN_RELEASE=0` | Keep separate release and transition barriers (default `1` coalesces eligible adjacent barriers). |
+| `NIER_R26_FAST=0` | Restore original compact lighting readers (default `6` combines guarded `d²*rsqrt(d²)` + shared CB divides on material 4 [bit `2`] and the GI tangent-frame bypass [bit `4`]). |
+| `NIER_AO_FAST=0` | Restore original R16 ambient occlusion upsample (default `1` cancels a common reciprocal, ≤ 1 R8 code diff). |
+| `NIER_CONTOUR_FAST=0` | Restore original contour filter when `NIER_CONTOUR=1` (default `1` enables early exit + fused R50 LUT reuse; contour remains off by default). |
+
+To restore **v2.8 strict behavior**, prefix the Steam launcher path with:
+
+```sh
+NIER_DISTANCE=color NIER_FAST_AREA=0 NIER_FOLD_CLEARS=0 NIER_DR_FAST=0 NIER_JOIN_RELEASE=0 NIER_R26_FAST=0 NIER_AO_FAST=0 NIER_CONTOUR_FAST=0 "/absolute/path/to/nier-vulkan-2.9/run.sh" %command%
+```
 
 For a complete return to the stock game, clear the NVR launcher from Steam launch options. The normal game settings remain in effect. The previous renderer can also be restored separately.
 

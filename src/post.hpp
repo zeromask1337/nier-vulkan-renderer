@@ -10,6 +10,12 @@ using ao::Input;
 using ao::W;
 
 inline constexpr unsigned lutBit=1, smoothBit=2, depthBit=8;
+// The upsample slot is internal. NIER_POST_OPT still controls only 1, 2 and 8.
+inline constexpr unsigned upsampleBit=4;
+inline bool fastEnabled(const char* key) noexcept {
+    const char* value=std::getenv(key);
+    return !value || std::string_view(value)=="1";
+}
 inline constexpr unsigned enabled=lutBit | smoothBit | depthBit;
 inline unsigned mode() noexcept {
     const char* s=std::getenv("NIER_POST_OPT");
@@ -20,7 +26,7 @@ inline unsigned mode() noexcept {
     return parsed.ec==std::errc{} && parsed.ptr==end && bits<=15 ? bits&enabled : 0;
 }
 inline constexpr std::string_view depthId="ec66121ba2e038f26530e4d08b5092e183341cebb3cd4eacd422746101a65439";
-inline constexpr std::string_view lutResult="18ffda2fe450b7c6cb2cd73159f24a2977060b3fb51b6fbf2ee900f8edb0ce47";
+inline constexpr std::string_view lutResult=contour::reusedFragment;
 inline constexpr std::string_view depthResult="3840c96c2e5566c0c561feb452609cc9fe13c838154e03f1550e15af9f15188a";
 
 // Reuse only the two LUT results. Drop the now unused t3/s3 loads and
@@ -168,7 +174,7 @@ inline bool depth(Input src,Code& dst) {
 
 inline bool rewrite(Input src,unsigned bit,Code& out) noexcept {
     try {
-        if(bit==smoothBit)return ao::rewrite(src,out);
+        if(bit==smoothBit || bit==upsampleBit)return ao::rewrite(src,bit==smoothBit,out);
         Code dst;
         if(!(bit==lutBit?lut(src,dst):bit==depthBit && depth(src,dst)))return false;
         out.swap(dst);

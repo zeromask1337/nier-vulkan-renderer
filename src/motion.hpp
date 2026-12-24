@@ -10,12 +10,13 @@ namespace nvr {
 // Each row has distinct attachment and sample requirements. In particular,
 // the single-sample cascade shader never handles the AA edge repair draw.
 enum class ScreenPass { none, velocity, cascade, projectors, volume, fogH, fogV, composite, contour,
-                        lut, smooth, depthAO };
+                        lut, smooth, depthAO, upsample };
 inline unsigned postBit(ScreenPass p) {
     switch(p){
         case ScreenPass::lut: return post::lutBit;
         case ScreenPass::smooth: return post::smoothBit;
         case ScreenPass::depthAO: return post::depthBit;
+        case ScreenPass::upsample: return post::upsampleBit;
         default: return 0;
     }
 }
@@ -67,7 +68,7 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned post
         return none;
     const auto target=*r->pColorAttachmentFormats;
     const bool mask=target==VK_FORMAT_R8G8B8A8_UNORM;
-    const bool aoTarget=(postMode&(post::smoothBit|post::depthBit)) && target==VK_FORMAT_R8_UNORM;
+    const bool aoTarget=(postMode&(post::smoothBit|post::depthBit|post::upsampleBit)) && target==VK_FORMAT_R8_UNORM;
     if(!mask && !aoTarget && target!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
         return none;
     const auto samples=p.pMultisampleState->rasterizationSamples;
@@ -101,6 +102,7 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned post
             if(!grade && strcmp(hash.data(),mask?shadowVS:screenVS))return none;
         }else if(aoTarget){
             if(!postState(p,*r))return none;
+            if((postMode&post::upsampleBit) && ao::upsampleId==hash.data())return ScreenPass::upsample;
             if((postMode&post::smoothBit) && ao::smoothId==hash.data())return ScreenPass::smooth;
             if((postMode&post::depthBit) && post::depthId==hash.data())return ScreenPass::depthAO;
             return none;
@@ -136,7 +138,7 @@ class Motion {
         Alternate alternate{};
         VkDescriptorSet heap{};
         VkDescriptorSet sources{};
-        int slot=-1,pointSlot=-1;
+        int slot=-1,pointSlot=-1,s1=-1,s3=-1;
         bool matched=false;
         VkExtent2D matchedGrid{};
     };
@@ -160,8 +162,11 @@ class Motion {
     bool trackingImages() const {
         return inCascadeScope() || (postMode && postTracking.load(std::memory_order_relaxed));
     }
+    static bool needsSources(const Alternate& a){
+        return postBit(a.pass) || (a.fast && a.pass==ScreenPass::contour);
+    }
     void leavePost(const Bindings& c){
-        if(postBit(c.alternate.pass) && --postTracking==0 && !inCascadeScope())inputs.clearSets();
+        if(needsSources(c.alternate) && --postTracking==0 && !inCascadeScope())inputs.clearSets();
     }
 public:
     std::atomic<uint64_t> contourBuilt{},contourDraws{},contourFallback{};
@@ -172,9 +177,12 @@ public:
     BilateralInputs inputs;
     const CascadeMode cascadeMode;
     CascadeInputs cascade{inputs};
+    const bool aoFast=post::fastEnabled("NIER_AO_FAST");
+    const bool contourFast=post::fastEnabled("NIER_CONTOUR_FAST");
     const unsigned postMode;
+    std::atomic<uint64_t> fusedDraws{};
     struct Counts {std::atomic<uint64_t> draws{},fallback{};};
-    std::array<Counts,3> postStats{};
+    std::array<Counts,4> postStats{};
     ScreenPass identify(const VkGraphicsPipelineCreateInfo& p) const {
         // Explicit contour rendering uses the same starting shader as R50.
         return screenPass(p,inputs.contour ? postMode&~post::lutBit : postMode);
@@ -231,7 +239,7 @@ public:
         return pass==ScreenPass::volume ? 0u : pass==ScreenPass::fogH ? 1u : pass==ScreenPass::fogV ? 2u : 3u;
     }
     std::atomic<uint64_t> filterBuilt{},filterDraws{},filterFallback{},invalidViews{};
-    Motion(VkDevice d,Dispatch a):device(d),api(a),cascadeMode(nvr::cascadeMode()),postMode(post::mode()){
+    Motion(VkDevice d,Dispatch a):device(d),api(a),cascadeMode(nvr::cascadeMode()),postMode(post::mode() | (aoFast?post::upsampleBit:0)){
         inputs.postMode=postMode;
     }
     ~Motion(){
@@ -270,7 +278,7 @@ public:
                 if(!compactFog)return;
                 code=shaders::fog_reconstruct;
                 break;
-            case ScreenPass::lut: case ScreenPass::smooth: case ScreenPass::depthAO: {
+            case ScreenPass::lut: case ScreenPass::smooth: case ScreenPass::depthAO: case ScreenPass::upsample: {
                 const auto bit=postBit(pass);
                 if(!(postMode&bit))return;
                 const auto* m=static_cast<const VkShaderModuleCreateInfo*>(model.pStages[1].pNext);
@@ -281,7 +289,7 @@ public:
             case ScreenPass::contour: {
                 if(!inputs.contour || !inputs.supported)return;
                 const auto* m=static_cast<const VkShaderModuleCreateInfo*>(model.pStages[1].pNext);
-                if(!contour::apply({m->pCode,m->codeSize/4},modified)){++failures;return;}
+                if(!contour::apply({m->pCode,m->codeSize/4},modified,contourFast)){++failures;return;}
                 code=modified;
                 break;
             }
@@ -290,6 +298,15 @@ public:
         VkPipeline p=PipelineFactory(device,api).fragment(model,code);
         if(!p) {++failures;return;}
         VkPipeline extra{},fast{};
+        if(pass==ScreenPass::contour && contourFast && (postMode&post::lutBit) &&
+           postState(model,*static_cast<const VkPipelineRenderingCreateInfo*>(model.pNext))){
+            const auto* m=static_cast<const VkShaderModuleCreateInfo*>(model.pStages[1].pNext);
+            post::Code lut;
+            if(post::rewrite({m->pCode,m->codeSize/4},post::lutBit,lut) &&
+               contour::apply(lut,modified,true,true))
+                fast=PipelineFactory(device,api).fragment(model,modified);
+            if(!fast)++failures;
+        }
         if(pass==ScreenPass::cascade && fastMode() && cascadeLayout(model)){
             fast=PipelineFactory(device,api).fragment(model,shaders::cascade_fast);
             if(!fast)++failures;
@@ -308,7 +325,7 @@ public:
                 else if(pass==ScreenPass::velocity)++velocityBuilt;
                 else if(!postBit(pass))++shadowBuilt;
                 if(extra || pass==ScreenPass::composite)++ready[unit(pass)];
-                if(fast)++fastPipelines;
+                if(fast && pass==ScreenPass::cascade)++fastPipelines;
                 p={};extra={};fast={}; ++built;
             }
         });
@@ -324,7 +341,7 @@ public:
             if(it==variants.end()) return;
             extra=it->second.compact;
             fast=it->second.fast;
-            if(fast)--fastPipelines;
+            if(fast && it->second.pass==ScreenPass::cascade)--fastPipelines;
             if(extra || it->second.pass==ScreenPass::composite)--ready[unit(it->second.pass)];
             old=it->second.replacement;
             variants.erase(it);
@@ -347,7 +364,7 @@ public:
             roles|=nearest;
             if(!p.pNext && p.minLod==0 && p.mipLodBias==0){
                 if(fastMode() && !p.flags)roles|=point;
-                if((postMode&(post::smoothBit|post::depthBit)) && !(p.flags&~VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT) &&
+                if((postMode&(post::smoothBit|post::depthBit|post::upsampleBit)) && !(p.flags&~VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT) &&
                    p.addressModeW==VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE &&
                    p.mipmapMode==VK_SAMPLER_MIPMAP_MODE_NEAREST)roles|=aoSampler;
             }
@@ -462,7 +479,7 @@ public:
             if(inserted)++tracking;
             else leavePost(q->second);
             q->second=Bindings{p,it->second};
-            if(postBit(it->second.pass))++postTracking;
+            if(needsSources(it->second))++postTracking;
         });
     }
     void sets(VkCommandBuffer cmd,VkPipelineLayout layout,uint32_t first,uint32_t n,const VkDescriptorSet* sets) noexcept {
@@ -475,7 +492,7 @@ public:
                 c.heap={};c.sources={};c.matched=false;
             } else {
                 if(first==0 && n)c.heap=sets[0];
-                if((c.alternate.pass==ScreenPass::cascade || postBit(c.alternate.pass)) && first<=1 && n>1-first)
+                if((c.alternate.pass==ScreenPass::cascade || needsSources(c.alternate)) && first<=1 && n>1-first)
                     c.sources=sets[1-first];
                 const bool grade=c.alternate.pass==ScreenPass::contour;
                 if((filterPass(c.alternate.pass) || grade) && first<=1 && n>1-first)
@@ -489,7 +506,7 @@ public:
             auto it=commands.find(cmd);
             if(it==commands.end())return;
             auto& c=it->second;
-            c.slot=c.pointSlot=-1;
+            c.slot=c.pointSlot=c.s1=c.s3=-1;
             if(postBit(c.alternate.pass)){
                 const bool lut=c.alternate.pass==ScreenPass::lut;
                 if(layout!=c.alternate.layout || offset || size!=(lut?8u:4u) || !bytes)return;
@@ -501,6 +518,11 @@ public:
                 return;
             }
             if(layout==c.alternate.layout && !offset && size==((c.alternate.pass==ScreenPass::volume || c.alternate.pass==ScreenPass::contour)?8u:4u) && bytes){
+                if(c.alternate.pass==ScreenPass::contour){
+                    uint16_t slots[4];
+                    memcpy(slots,bytes,8);
+                    c.s1=slots[1];c.s3=slots[3];
+                }
                 uint16_t slot{};
                 // The grading fragment uses the third sampler for a linear,
                 // clamped bloom fetch. Reuse it for the neighboring samples.
@@ -581,10 +603,20 @@ public:
             const bool shadow=pass==ScreenPass::projectors;
             const bool fog=filterPass(pass);
             if(pass==ScreenPass::contour){
-                if(!c.original || !c.matched || c.slot<0 || heap==descriptors.end()) { ++contourFallback;return; }
+                if(!c.original || !c.matched || c.slot<0 || heap==descriptors.end() ||
+                   (c.alternate.fast && !inputs.gradeSource(c.sources))) { ++contourFallback;return; }
                 auto slot=heap->second.find(unsigned(c.slot));
                 if(slot==heap->second.end() || !accepts(slot->second,linear)) { ++contourFallback;return; }
                 result={c.original,c.alternate.replacement,Stream::other};
+                if(c.alternate.fast){
+                    auto s=samplerAt(c.s1);
+                    const bool fused=accepts(s,lutSampler) && s==samplerAt(c.s3) &&
+                                     inputs.postSources(c.sources,post::lutBit);
+                    if(fused){
+                        result.native=c.alternate.fast;
+                        ++fusedDraws;
+                    }else ++postStats[0].fallback;
+                }
                 ++contourDraws;
                 return;
             }
