@@ -125,7 +125,14 @@ struct DxvkContext {
     struct ImageRef {
         DxvkImage* ptr_;
         auto ptr() const { return ptr_; }
+        bool operator==(const ImageRef&) const = default;
     };
+    struct Wind { ImageRef image; } *m_wind=nullptr;
+    unsigned windRejects=0;
+    void windReject(unsigned role,unsigned reason) {
+        assert(role==3 && reason==131072);
+        ++windRejects;
+    }
     void copyAccess(ImageRef srcImage,ImageRef dstImage);
     void readAccess(ImageRef srcImage);
     void nvrConsumeClears(bool,DxvkClearBatch&);
@@ -250,11 +257,15 @@ static void lazy() {
             continue;
         } else if (fault>=14) {
             DxvkImage other;
+            DxvkContext::Wind wind{{image}};
+            ctx.m_wind=&wind;
             ctx.copyAccess({&other},{&other});
             assert(!ctx.executed);
             if (fault==14) ctx.readAccess({image});
             if (fault==15) ctx.copyAccess({image},{&other});
             if (fault==16) ctx.copyAccess({&other},{image});
+            assert(ctx.windRejects==unsigned(fault==16));
+            ctx.m_wind=nullptr;
             assert(ctx.lastValue==.375f);
         } else {
             auto next=v;

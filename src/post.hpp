@@ -2,6 +2,7 @@
 #include "ao.hpp"
 #include "contour.hpp"
 #include <charconv>
+#include <bit>
 #include <cstdlib>
 
 namespace nvr::post {
@@ -28,6 +29,91 @@ inline unsigned mode() noexcept {
 inline constexpr std::string_view depthId="ec66121ba2e038f26530e4d08b5092e183341cebb3cd4eacd422746101a65439";
 inline constexpr std::string_view lutResult=contour::reusedFragment;
 inline constexpr std::string_view depthResult="3840c96c2e5566c0c561feb452609cc9fe13c838154e03f1550e15af9f15188a";
+inline unsigned aoMode(const char* key) noexcept {
+    const char* s=std::getenv(key);
+    if(!s)return 3;
+    return s[0]>='0' && s[0]<='3' && !s[1] ? unsigned(s[0]-'0') : 0;
+}
+
+// Only the scheduled, SHA-pinned 11-tap module has these IDs. Reuse its
+// vacant IDs in assembler order so reference output is byte reproducible.
+inline bool reduce(Code& c,unsigned mode) {
+    using namespace spv;
+    if(!mode || mode>3 || digest(c.data(),c.size()*4).data()!=depthResult)return false;
+    const bool eight=mode==1,ign=mode==3;
+    const W count=eight?3:4, end=eight?613:558, base=eight?50:49;
+    Code out(c.begin(),c.begin()+5);
+    out[2]=0x70000;
+    auto emit=[&](Op op,std::initializer_list<W> args){
+        out.push_back(((args.size()+1)<<16)|op);
+        out.insert(out.end(),args);
+    };
+    W last=base,scaled=0;
+    for(size_t p=5;p<c.size();){
+        auto a=c.data()+p;
+        W n=*a>>16,op=*a&65535,id=n>=3?a[2]:0;
+        p+=n;
+        if(op==OpFunction && id==83){
+            if(!ign)emit(OpConstant,{72,136,count});
+            emit(OpConstant,{7,141,eight?0x40400000u:0x40800000u});
+            if(ign){
+                emit(OpConstant,{7,170,std::bit_cast<W>(0.06711056f)});
+                emit(OpConstant,{7,171,std::bit_cast<W>(0.00583715f)});
+                emit(OpConstant,{7,172,std::bit_cast<W>(52.9829189f)});
+            }else{
+                emit(OpConstant,{72,142,3});
+                emit(OpConstant,{72,169,1});
+            }
+            for(W j=1;j<count;j++)emit(OpConstant,{72,(ign?181u:169u)+j,j});
+        }
+        if(op==OpSampledImage && id==279){
+            W idx=0,next=0;
+            if(ign){
+                emit(OpConvertSToF,{7,185,180});
+                emit(OpConvertSToF,{7,186,181});
+                emit(OpFMul,{7,187,186,171});
+                emit(OpExtInst,{7,188,95,GLSLstd450Fma,185,170,187});
+                emit(OpExtInst,{7,189,95,GLSLstd450Fract,188});
+                emit(OpFMul,{7,190,189,172});
+                emit(OpExtInst,{7,191,95,GLSLstd450Fract,190});
+                emit(OpFMul,{7,192,191,141});
+                emit(OpConvertFToS,{72,193,192});
+                idx=193;next=242;
+            }else{
+                W shift=eight?172:182,y=eight?182:183;
+                emit(OpShiftRightLogical,{72,shift,181,169});
+                emit(OpIMul,{72,y,181,142});
+                emit(OpIAdd,{72,y+1,180,y});
+                emit(OpIAdd,{72,y+2,y+1,shift});
+                emit(OpSMod,{72,y+3,y+2,136});
+                idx=y+3;next=idx+1;
+            }
+            for(W j=1;j<count;++j){
+                emit(OpIEqual,{104,next,idx,(ign?181u:169u)+j});
+                emit(OpSelect,{7,next+1,next,base+j,last});
+                last=next+1;next+=2;
+            }
+            scaled=next;
+        }
+        // Unused constants from the original shader and pure tap producers.
+        if((op==OpConstant || op==OpConstantComposite) &&
+           (id==32 || (id>=40 && id<=42) || (id>=53 && id<=71 && id!=57 && id!=59)))continue;
+        if(eight && (id==565 || id==566 || id==560 || id==561) && scaled)continue;
+        if(id>end && id<=675 && n>=4 && scaled)continue;
+        size_t at=out.size();
+        if(op==OpExtInst && id==end){
+            emit(OpFMul,{7,scaled,a[5],141});
+            at=out.size();
+        }
+        out.insert(out.end(),a,a+n);
+        if(op==OpFMul && a[3]==229 && a[4]==base)out[at+4]=last;
+        if(op==OpExtInst && n==8 && a[5]==230 && a[6]==base)out[at+6]=last;
+        if(op==OpExtInst && id==end)out[at+5]=scaled;
+        if(op==OpFDiv && id==678)out[at+3]=end;
+    }
+    c.swap(out);
+    return true;
+}
 
 // Reuse only the two LUT results. Drop the now unused t3/s3 loads and
 // sampled-image objects. Keep the slice interpolation and final mix intact.
@@ -177,6 +263,10 @@ inline bool rewrite(Input src,unsigned bit,Code& out) noexcept {
         if(bit==smoothBit || bit==upsampleBit)return ao::rewrite(src,bit==smoothBit,out);
         Code dst;
         if(!(bit==lutBit?lut(src,dst):bit==depthBit && depth(src,dst)))return false;
+        if(bit==depthBit)if(auto taps=aoMode("NIER_AO_TAPS")){
+            if(!reduce(dst,taps))return false;
+            dst[1]=0x10500;
+        }
         out.swap(dst);
         return true;
     } catch(...) {return false;}

@@ -5,7 +5,7 @@ umask 077
 cd -- "$(dirname -- "$0")"
 if (( $# )); then echo 'Usage: bash install.sh' >&2; exit 2; fi
 parent="${XDG_DATA_HOME:-$HOME/.local/share}"
-dest="$parent/nier-vulkan-2.9"
+dest="$parent/nier-vulkan-3.0"
 [[ $parent == /* ]] || { echo 'XDG_DATA_HOME must be absolute.' >&2; exit 2; }
 if [[ -e "$dest" || -L "$dest" ]]; then
     echo "Install already exists at $dest. Move it aside first, or use run.sh from this directory." >&2

@@ -296,6 +296,10 @@ static void lifetime(unsigned i){
         FreeDescriptorSets(f.d,nullptr,1,&set);f.expect(false);f.samplerWrite();f.record();
     }
     ResetDescriptorPool(f.d,nullptr,0);f.expect(false);f.record();f.expect(true);
+    auto own=handle<VkDescriptorPool>(811);
+    f.v->motion->owner(sources,own);f.record();
+    f.v->motion->clearPool(handle<VkDescriptorPool>(812),false);f.expect(true);
+    f.v->motion->clearPool(own,true);f.expect(false);f.record();
     DestroyDescriptorPool(f.d,nullptr,nullptr);f.expect(false);f.record();f.expect(true);
     DestroyImageView(f.d,view,nullptr);f.expect(false);
     auto h=view;CreateImageView(f.d,&f.vi,nullptr,&h);f.expect(false);

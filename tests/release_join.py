@@ -25,9 +25,9 @@ def check(data):
     sp.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra',
             '-Werror', '-Wno-missing-field-initializers', '-fno-omit-frame-pointer',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread',
-            '-I'+str(tmp), '-I'+str(root/'bridge/src'), '-I'+str(dx/'include/vulkan/include'),
+            '-I'+str(tmp), '-I'+str(src), '-I'+str(root/'bridge/src'), '-I'+str(dx/'include/vulkan/include'),
             root/'tests/release_join.cpp', '-o', binary], check=True)
-    sp.run([binary], check=True, input=data, text=True, timeout=60)
+    sp.run([binary] + (["--bp"] if bp else []), check=True, input=data, text=True, timeout=60)
 
 
 def releases():
@@ -51,12 +51,13 @@ with tempfile.TemporaryDirectory() as work:
     header = (src/'dxvk_cmdlist.h').read_text()
     start = header.index('    enum class NvrWindow')
     (tmp/'join_decl.inc').write_text(header[start:header.index('    force_inline VkCommandBuffer', start)])
-    start = header.index('      if (unlikely(m_nvrWindow')
+    start = header.index('      if (unlikely(m_nvrExtend')
     (tmp/'join_try.inc').write_text(header[start:header.index('      m_statCounters', start)])
     (tmp/'join_methods.inc').write_text(method('nvrEmitMemory') + method('nvrTryBarrier'))
     source = (src/'dxvk_cmdlist.cpp').read_text()
     start = source.index('    m_nvrJoin = ')
-    (tmp/'join_enable.inc').write_text(source[start:source.index(';', start)+1])
-    start = header.index('      if (m_nvrJoin &&')
+    (tmp/'join_enable.inc').write_text(source[start:source.index('\n\n', start)])
+    start = header.index('      if (cmdBuffer==DxvkCmdBuffer::ExecBuffer) m_nvrInside=false;')
     (tmp/'join_end.inc').write_text(header[start:header.index('    }',start)])
-    check('\n'.join(releases()) + '\n')
+    bp = sys.argv[2:]==['--bp']
+    check(sys.stdin.read() if bp else '\n'.join(releases()) + '\n')

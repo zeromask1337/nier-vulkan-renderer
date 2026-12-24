@@ -407,15 +407,29 @@ public:
                 break;
             }
     }
+    bool trackingPost() const {return postTracking.load(std::memory_order_relaxed)!=0;}
+    bool trackingSources() const {return trackingImages();}
+    std::unordered_map<VkDescriptorSet,VkDescriptorPool> owners;
+    void owner(VkDescriptorSet set,VkDescriptorPool pool) noexcept {
+        update([&]{owners[set]=pool;inputs.invalidate(set);});
+    }
     void clearPool(VkDescriptorPool pool,bool destroy) noexcept {
         update([&]{
-            inputs.clearSets();
+            // The async recycler can reset an unrelated pool between the
+            // fullscreen bind and draw. Keep only proven live sources.
+            if(owners.empty())inputs.clearSets();
+            else inputs.retain([&](VkDescriptorSet set){
+                auto i=owners.find(set);
+                return i!=owners.end() && i->second!=pool;
+            });
             bool heap=destroy?samplerPools.erase(pool):samplerPools.count(pool);
             if(heap)descriptors.clear();
             for(auto& [key,c]:commands){
                 if(heap)c.heap={};
-                c.sources={};
+                auto i=owners.find(c.sources);
+                if(i==owners.end() || i->second==pool)c.sources={};
             }
+            if(destroy)std::erase_if(owners,[&](auto& e){return e.second==pool;});
         });
     }
     void write(unsigned n,const VkWriteDescriptorSet* data,unsigned copies,const VkCopyDescriptorSet* copy) noexcept {

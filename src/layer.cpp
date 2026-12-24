@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "renderer.hpp"
 #include "motion.hpp"
+#include "ao_v3.hpp"
 #include "coverage.hpp"
 #include "distortion.hpp"
 #include "../bridge/src/nier_device.h"
@@ -42,11 +43,16 @@ bool selected() {
     X(ResetCommandBuffer) X(CmdExecuteCommands) X(CmdSetViewport) X(CmdSetViewportWithCountEXT) \
     X(CreateDescriptorPool) X(DestroyDescriptorPool) X(ResetDescriptorPool) X(FreeDescriptorSets) \
     X(UpdateDescriptorSetWithTemplate) X(UpdateDescriptorSetWithTemplateKHR)
-// Avoid adding intercepts to the bridge's buffer hot path in modes 0 and 2.
-#define STRIP_INTERCEPT(X) X(CmdBindVertexBuffers) X(CmdBindVertexBuffers2) X(CmdBindVertexBuffers2EXT) \
+#define MEMORY_INTERCEPT(X) X(FreeMemory) \
     X(BindBufferMemory) X(BindBufferMemory2) X(BindBufferMemory2KHR) X(DestroyBuffer) \
-    X(MapMemory) X(UnmapMemory) X(MapMemory2) X(MapMemory2KHR) X(UnmapMemory2) X(UnmapMemory2KHR) \
-    X(FreeMemory) X(CmdCopyBuffer2) X(CmdCopyBuffer2KHR) X(CmdCopyBuffer) X(CmdFillBuffer) \
+    X(MapMemory) X(UnmapMemory) X(MapMemory2) X(MapMemory2KHR) X(UnmapMemory2) X(UnmapMemory2KHR)
+#define AO_INTERCEPT(X) X(CreateBuffer) X(AllocateMemory) X(CreateDescriptorSetLayout) \
+    X(CreateDescriptorUpdateTemplate) X(CreateDescriptorUpdateTemplateKHR) \
+    X(DestroyDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplateKHR) \
+    X(CreatePipelineLayout) X(DestroyPipelineLayout) X(DestroyDescriptorSetLayout) X(AllocateDescriptorSets) \
+    X(CmdSetScissor) X(CmdSetScissorWithCount) X(CmdSetScissorWithCountEXT)
+#define STRIP_INTERCEPT(X) X(CmdBindVertexBuffers) X(CmdBindVertexBuffers2) X(CmdBindVertexBuffers2EXT) \
+    X(CmdCopyBuffer2) X(CmdCopyBuffer2KHR) X(CmdCopyBuffer) X(CmdFillBuffer) \
     X(CmdUpdateBuffer) X(CmdCopyImageToBuffer2) X(CmdCopyImageToBuffer2KHR) X(CmdCopyImageToBuffer) \
     X(CmdCopyQueryPoolResults) X(QueueSubmit2) X(QueueSubmit2KHR)
 struct Instance {
@@ -58,10 +64,11 @@ struct Device {
     PFN_vkGetDeviceProcAddr next{};
 #define DECLARE(name) PFN_vk##name name{};
     INTERCEPT(DECLARE)
-    STRIP_INTERCEPT(DECLARE)
+    STRIP_INTERCEPT(DECLARE) MEMORY_INTERCEPT(DECLARE) AO_INTERCEPT(DECLARE)
 #undef DECLARE
     std::unique_ptr<Renderer> backend;
     std::unique_ptr<Motion> motion;
+    std::unique_ptr<AoV3> ao;
     std::atomic_uint64_t frames{},coverageBuilt{},coverageFallback{};
     std::atomic_uint64_t distortionBuilt{},distortionFallback{};
 #ifdef NVR_LAB
@@ -70,6 +77,7 @@ struct Device {
     ~Device() { if(timings) fclose(timings); }
 #endif
     void report() const {
+        if(ao)ao->report();
         fprintf(stderr,"NVR coverage programs=%" PRIu64 " fallback=%" PRIu64 "\n",
             coverageBuilt.load(),coverageFallback.load());
         fprintf(stderr,"NVR UI distortion programs=%" PRIu64 " fallback=%" PRIu64 "\n",
@@ -139,13 +147,81 @@ template<class T> Instance instance(T handle) {
     auto it=instances.find(key(handle));
     return it==instances.end()?Instance{}:it->second;
 }
+std::atomic<uint64_t> deviceEpoch{};
 template<class T> Device* lookup(T handle) {
     // Vulkan externally synchronizes destruction with use of child objects.
+    struct Cached {void* table;Device* value;uint64_t epoch;};
+    static thread_local Cached last{};
+    auto table=key(handle);
+    if(last.value && last.table==table && last.epoch==deviceEpoch.load(std::memory_order_acquire))
+        return last.value;
     std::shared_lock lock(registry);
-    auto it=devices.find(key(handle));
-    return it==devices.end()?nullptr:it->second.get();
+    auto it=devices.find(table);
+    if(it==devices.end())return nullptr;
+    auto* value=it->second.get();
+    if(value->ao && value->next)last={table,value,deviceEpoch.load(std::memory_order_relaxed)};
+    return value;
 }
 
+VkResult VKAPI_CALL CreateBuffer(VkDevice d,const VkBufferCreateInfo* i,const VkAllocationCallbacks* a,VkBuffer* out){
+    auto v=lookup(d);auto r=v->CreateBuffer(d,i,a,out);
+    if(!r && v->ao)v->ao->update([&]{v->ao->sizes[*out]=i->size;});
+    return r;
+}
+VkResult VKAPI_CALL AllocateMemory(VkDevice d,const VkMemoryAllocateInfo* i,const VkAllocationCallbacks* a,VkDeviceMemory* out){
+    auto v=lookup(d);auto r=v->AllocateMemory(d,i,a,out);
+    if(!r && v->ao)v->ao->update([&]{v->ao->allocationSizes[*out]=i->allocationSize;});
+    return r;
+}
+VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice d,const VkDescriptorSetLayoutCreateInfo* i,const VkAllocationCallbacks* a,VkDescriptorSetLayout* out){
+    auto v=lookup(d);auto r=v->CreateDescriptorSetLayout(d,i,a,out);
+    if(!r && v->ao)v->ao->update([&]{v->ao->registerLayout(*out,*i);});
+    return r;
+}
+VkResult VKAPI_CALL CreatePipelineLayout(VkDevice d,const VkPipelineLayoutCreateInfo* p,const VkAllocationCallbacks* a,VkPipelineLayout* out){
+    auto v=lookup(d);auto rc=v->CreatePipelineLayout(d,p,a,out);
+    if(!rc && v->ao)v->ao->update([&]{v->ao->layout(*out,*p);});
+    return rc;
+}
+void VKAPI_CALL DestroyPipelineLayout(VkDevice d,VkPipelineLayout l,const VkAllocationCallbacks* a){
+    auto v=lookup(d);
+    if(v->ao)v->ao->update([&]{
+        auto& m=v->ao->layouts;auto i=m.find(l);
+        if(i!=m.end()){
+            if(i->second.linear)v->DestroyPipelineLayout(d,i->second.linear,nullptr);
+            m.erase(i);
+        }
+    });
+    v->DestroyPipelineLayout(d,l,a);
+}
+void VKAPI_CALL DestroyDescriptorSetLayout(VkDevice d,VkDescriptorSetLayout l,const VkAllocationCallbacks* a){
+    auto v=lookup(d);
+    if(v->ao)v->ao->update([&]{v->ao->forgetLayout(l);});
+    v->DestroyDescriptorSetLayout(d,l,a);
+}
+VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice d,const VkDescriptorSetAllocateInfo* p,VkDescriptorSet* out){
+    auto v=lookup(d);auto rc=v->AllocateDescriptorSets(d,p,out);
+    if(!rc && v->ao)for(unsigned i=0;i<p->descriptorSetCount;i++){
+        if(!v->ao->setLayouts.has(p->pSetLayouts[i]) || !v->motion->trackingPost())continue;
+        v->ao->update([&]{v->ao->forgetSet(out[i]);});
+        v->motion->owner(out[i],p->descriptorPool);
+    }
+    return rc;
+}
+void VKAPI_CALL CmdSetScissor(VkCommandBuffer cmd,unsigned first,unsigned n,const VkRect2D* r){
+    auto v=lookup(cmd);
+    if(v->ao)v->ao->scissor(cmd,first?0:n,r);
+    v->CmdSetScissor(cmd,first,n,r);
+}
+#define SCISSOR(suffix) \
+void VKAPI_CALL CmdSetScissorWithCount##suffix(VkCommandBuffer cmd,unsigned n,const VkRect2D* r){ \
+    auto v=lookup(cmd); \
+    if(v->ao)v->ao->scissor(cmd,n,r); \
+    v->CmdSetScissorWithCount##suffix(cmd,n,r); \
+}
+SCISSOR()
+SCISSOR(EXT)
+#undef SCISSOR
 VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uint32_t n,
         const VkGraphicsPipelineCreateInfo* info,const VkAllocationCallbacks* alloc,VkPipeline* out) {
     auto* v=lookup(d);
@@ -197,12 +273,24 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         }
 #endif
         v->backend->prepare(out[i],target,info[i]);
-        if(v->motion)v->motion->prepare(out[i],v->motion->identify(info[i]),info[i]);
+        if(v->motion){
+            auto pass=v->motion->identify(info[i]);
+            v->motion->prepare(out[i],pass,info[i]);
+            if(v->ao)v->ao->update([&]{v->ao->prepare(out[i],info[i],pass);});
+        }
     }
     return result;
 }
 void VKAPI_CALL DestroyPipeline(VkDevice d,VkPipeline h,const VkAllocationCallbacks* alloc) {
     auto* v=lookup(d);
+    if(v->ao)v->ao->update([&]{
+        auto& m=v->ao->programs;auto i=m.find(h);
+        if(i!=m.end()){
+            v->ao->hotPipelines.remove(h);
+            v->ao->hotLayouts.remove(i->second.layout);
+            v->ao->release(i->second);m.erase(i);
+        }
+    });
     if(v->motion) v->motion->forget(h);
     if(v->backend) v->backend->forget(h);
     v->DestroyPipeline(d,h,alloc);
@@ -211,22 +299,32 @@ VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd,const VkCommandBuffer
     auto* v=lookup(cmd);
     if(v->motion) v->motion->recording(cmd);
     if(v->backend) v->backend->cancel(cmd);
+    if(v->ao){
+        v->ao->record(cmd,[](auto&){});
+        v->ao->update([&]{v->ao->begin(cmd);});
+    }
     return v->BeginCommandBuffer(cmd,info);
 }
 VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cmd,VkCommandBufferResetFlags flags){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->recording(cmd);
     if(v->backend)v->backend->cancel(cmd);
+    if(v->ao){
+        v->ao->record(cmd,[](auto&){});
+        v->ao->update([&]{v->ao->begin(cmd);});
+    }
     return v->ResetCommandBuffer(cmd,flags);
 }
 void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer cmd,uint32_t n,const VkCommandBuffer* secondary){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->reset(cmd);
+    if(v->ao)v->ao->record(cmd,[](auto& c){c.graphics={};});
     v->CmdExecuteCommands(cmd,n,secondary);
 }
 #define RENDERING(suffix) \
 void VKAPI_CALL CmdBeginRendering##suffix(VkCommandBuffer cmd,const VkRenderingInfo* info) { \
     auto* v=lookup(cmd); \
+    if(v->ao)v->ao->start(cmd,*info); \
     v->CmdBeginRendering##suffix(cmd,info); \
     if(v->motion) v->motion->rendering(cmd,*info); \
     if(v->backend) v->backend->begin(cmd,*info); \
@@ -236,6 +334,7 @@ void VKAPI_CALL CmdEndRendering##suffix(VkCommandBuffer cmd) { \
     if(v->motion) v->motion->reset(cmd); \
     if(v->backend) v->backend->end(cmd); \
     v->CmdEndRendering##suffix(cmd); \
+    if(v->ao)v->ao->finish(cmd); \
 }
 RENDERING()
 RENDERING(KHR)
@@ -255,6 +354,7 @@ void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cmd,uint32_t count,uint32_t insta
 VkResult VKAPI_CALL CreateImage(VkDevice d,const VkImageCreateInfo* info,const VkAllocationCallbacks* a,VkImage* out){
     auto* v=lookup(d);
     auto result=v->CreateImage(d,info,a,out);
+    if(!result && v->ao)v->ao->update([&]{v->ao->image(*out,*info);});
     if(!result && v->motion)v->motion->update([&]{
         if(v->motion->fastMode()){
             v->motion->cascade.strip.image(*out,*info);
@@ -269,11 +369,13 @@ void VKAPI_CALL DestroyImage(VkDevice d,VkImage h,const VkAllocationCallbacks* a
         if(v->motion->fastMode())v->motion->cascade.strip.freeImage(h);
         v->motion->inputs.freeImage(h);
     });
+    if(v->ao)v->ao->update([&]{v->ao->images.erase(h);});
     v->DestroyImage(d,h,a);
 }
 VkResult VKAPI_CALL CreateImageView(VkDevice d,const VkImageViewCreateInfo* info,const VkAllocationCallbacks* a,VkImageView* out){
     auto* v=lookup(d);
     auto result=v->CreateImageView(d,info,a,out);
+    if(!result && v->ao)v->ao->update([&]{v->ao->view(*out,*info);});
     if(!result && v->motion)v->motion->update([&]{
         v->motion->inputs.view(*out,*info);
     });
@@ -284,6 +386,7 @@ void VKAPI_CALL DestroyImageView(VkDevice d,VkImageView h,const VkAllocationCall
     if(v->motion)v->motion->update([&]{
         v->motion->inputs.freeView(h);
     });
+    if(v->ao)v->ao->update([&]{++v->ao->epoch;v->ao->views.erase(h);});
     v->DestroyImageView(d,h,a);
 }
 VkResult VKAPI_CALL CreateSampler(VkDevice d,const VkSamplerCreateInfo* info,const VkAllocationCallbacks* a,VkSampler* out){
@@ -317,13 +420,29 @@ VkResult VKAPI_CALL ResetDescriptorPool(VkDevice d,VkDescriptorPool p,VkDescript
 VkResult VKAPI_CALL FreeDescriptorSets(VkDevice d,VkDescriptorPool p,uint32_t n,const VkDescriptorSet* sets){
     auto* v=lookup(d);
     if(v->motion)v->motion->invalidateSets(n,sets);
+    if(v->ao)v->ao->update([&]{for(unsigned i=0;i<n;++i)v->ao->forgetSet(sets[i]);});
     return v->FreeDescriptorSets(d,p,n,sets);
 }
 #define TEMPLATE_UPDATE(suffix) \
+VkResult VKAPI_CALL CreateDescriptorUpdateTemplate##suffix(VkDevice d,const VkDescriptorUpdateTemplateCreateInfo* i, \
+        const VkAllocationCallbacks* a,VkDescriptorUpdateTemplate* out){ \
+    auto v=lookup(d);auto r=v->CreateDescriptorUpdateTemplate##suffix(d,i,a,out); \
+    if(!r && v->ao)v->ao->update([&]{v->ao->save(*out,*i);}); \
+    return r;} \
+void VKAPI_CALL DestroyDescriptorUpdateTemplate##suffix(VkDevice d,VkDescriptorUpdateTemplate t,const VkAllocationCallbacks* a){ \
+    auto v=lookup(d); \
+    if(v->ao && v->ao->templates.has(t))v->ao->update([&]{v->ao->forget(t);}); \
+    v->DestroyDescriptorUpdateTemplate##suffix(d,t,a);} \
 void VKAPI_CALL UpdateDescriptorSetWithTemplate##suffix(VkDevice d,VkDescriptorSet set, \
         VkDescriptorUpdateTemplate t,const void* data){ \
     auto* v=lookup(d); \
-    if(v->motion)v->motion->invalidateSets(1,&set); \
+    if(v->ao && v->ao->templates.has(t))v->ao->update([&]{ \
+        if(!v->ao->decode(set,t,data,[&](const auto& w){ \
+            v->ao->write(1,&w,0,nullptr); \
+            if(v->motion)v->motion->write(1,&w,0,nullptr); \
+        })){v->ao->forgetSet(set);if(v->motion)v->motion->invalidateSets(1,&set);} \
+    }); \
+    else if(v->motion && (!v->ao || v->motion->trackingSources()))v->motion->invalidateSets(1,&set); \
     v->UpdateDescriptorSetWithTemplate##suffix(d,set,t,data); \
 }
 TEMPLATE_UPDATE()
@@ -332,12 +451,18 @@ TEMPLATE_UPDATE(KHR)
 void VKAPI_CALL UpdateDescriptorSets(VkDevice d,uint32_t n,const VkWriteDescriptorSet* w,uint32_t m,const VkCopyDescriptorSet* c){
     auto* v=lookup(d);
     if(v->motion)v->motion->write(n,w,m,c);
+    if(v->ao && (m || (n && n<=5 && v->motion->trackingPost())))v->ao->update([&]{
+        v->ao->write(n,w,m,c);
+    });
     v->UpdateDescriptorSets(d,n,w,m,c);
 }
 void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipelineLayout layout,
     uint32_t first,uint32_t n,const VkDescriptorSet* sets,uint32_t m,const uint32_t* offsets){
     auto* v=lookup(cmd);
     if(point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->motion)v->motion->sets(cmd,layout,first,n,sets);
+    if(v->ao && v->ao->hotLayouts.has(layout))v->ao->record(cmd,[&](auto& c){
+        if(point==AoV3::gfx)c.graphics.bind(layout,first,n,sets,m);
+    });
     v->CmdBindDescriptorSets(cmd,point,layout,first,n,sets,m,offsets);
 }
 void VKAPI_CALL CmdPushConstants(VkCommandBuffer cmd,VkPipelineLayout layout,VkShaderStageFlags stages,
@@ -349,16 +474,19 @@ void VKAPI_CALL CmdPushConstants(VkCommandBuffer cmd,VkPipelineLayout layout,VkS
 void VKAPI_CALL CmdSetViewport(VkCommandBuffer cmd,uint32_t first,uint32_t n,const VkViewport* vp){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,first?0:n,vp);
+    if(v->ao)v->ao->viewport(cmd,first?0:n,vp);
     v->CmdSetViewport(cmd,first,n,vp);
 }
 void VKAPI_CALL CmdSetViewportWithCountEXT(VkCommandBuffer cmd,uint32_t n,const VkViewport* vp){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,n,vp);
+    if(v->ao)v->ao->viewport(cmd,n,vp);
     v->CmdSetViewportWithCountEXT(cmd,n,vp);
 }
 void VKAPI_CALL CmdSetViewportWithCount(VkCommandBuffer cmd,unsigned n,const VkViewport* vp){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,n,vp);
+    if(v->ao)v->ao->viewport(cmd,n,vp);
     v->CmdSetViewportWithCount(cmd,n,vp);
 }
 // All hooks forward exactly once and use only already mapped staging data.
@@ -387,16 +515,19 @@ VkResult VKAPI_CALL BindBufferMemory(VkDevice d,VkBuffer b,VkDeviceMemory m,VkDe
     auto* v=lookup(d);
     auto result=v->BindBufferMemory(d,b,m,offset);
     if(!result)stripUpdate(v,[&](auto& s){s.bind(b,m,offset);});
+    if(!result && v->ao)v->ao->update([&]{v->ao->buffers[b]={m,offset};});
     return result;
 }
 void VKAPI_CALL DestroyBuffer(VkDevice d,VkBuffer b,const VkAllocationCallbacks* a){
     auto* v=lookup(d);
     stripUpdate(v,[&](auto& s){s.destroy(b);});
+    if(v->ao)v->ao->update([&]{++v->ao->epoch;v->ao->buffers.erase(b);v->ao->sizes.erase(b);});
     v->DestroyBuffer(d,b,a);
 }
 void VKAPI_CALL FreeMemory(VkDevice d,VkDeviceMemory m,const VkAllocationCallbacks* a){
     auto* v=lookup(d);
     stripUpdate(v,[&](auto& s){s.free(m);});
+    if(v->ao)v->ao->update([&]{v->ao->maps.erase(m);v->ao->allocationSizes.erase(m);});
     v->FreeMemory(d,m,a);
 }
 VkResult VKAPI_CALL MapMemory(VkDevice d,VkDeviceMemory m,VkDeviceSize offset,VkDeviceSize size,
@@ -404,11 +535,13 @@ VkResult VKAPI_CALL MapMemory(VkDevice d,VkDeviceMemory m,VkDeviceSize offset,Vk
     auto* v=lookup(d);
     auto result=v->MapMemory(d,m,offset,size,flags,data);
     if(!result)stripUpdate(v,[&](auto& s){s.map(m,offset,size,*data);});
+    if(!result && v->ao)v->ao->update([&]{v->ao->maps[m]={static_cast<const char*>(*data),offset,size};});
     return result;
 }
 void VKAPI_CALL UnmapMemory(VkDevice d,VkDeviceMemory m){
     auto* v=lookup(d);
     stripUpdate(v,[&](auto& s){s.unmap(m);});
+    if(v->ao)v->ao->update([&]{v->ao->maps.erase(m);});
     v->UnmapMemory(d,m);
 }
 #define MEMORY2(suffix) \
@@ -417,17 +550,20 @@ VkResult VKAPI_CALL BindBufferMemory2##suffix(VkDevice d,uint32_t n,const VkBind
     auto result=v->BindBufferMemory2##suffix(d,n,info); \
     if(!result)stripUpdate(v,[&](auto& s){for(uint32_t i=0;i<n;++i) \
         s.bind(info[i].buffer,info[i].memory,info[i].memoryOffset);}); \
+    if(!result && v->ao)v->ao->update([&]{for(unsigned i=0;i<n;++i)v->ao->buffers[info[i].buffer]={info[i].memory,info[i].memoryOffset};}); \
     return result; \
 } \
 VkResult VKAPI_CALL MapMemory2##suffix(VkDevice d,const VkMemoryMapInfo* info,void** data){ \
     auto* v=lookup(d); \
     auto result=v->MapMemory2##suffix(d,info,data); \
     if(!result)stripUpdate(v,[&](auto& s){s.map(info->memory,info->offset,info->size,*data);}); \
+    if(!result && v->ao)v->ao->update([&]{v->ao->maps[info->memory]={static_cast<const char*>(*data),info->offset,info->size};}); \
     return result; \
 } \
 VkResult VKAPI_CALL UnmapMemory2##suffix(VkDevice d,const VkMemoryUnmapInfo* info){ \
     auto* v=lookup(d); \
     stripUpdate(v,[&](auto& s){s.unmap(info->memory);}); \
+    if(v->ao)v->ao->update([&]{v->ao->maps.erase(info->memory);}); \
     return v->UnmapMemory2##suffix(d,info); \
 }
 MEMORY2()
@@ -486,6 +622,12 @@ void VKAPI_CALL CmdDraw(VkCommandBuffer cmd,uint32_t count,uint32_t instances,ui
     auto* v=lookup(cmd);
     Batch b{};
     if(v->motion)b=v->motion->select(cmd,count==4 && instances==1 && !first && !base);
+    if(v->ao && count==4 && instances==1 && !first && !base &&
+       b.native && v->ao->hotPipelines.has(b.original)){
+        bool handled=false;
+        v->ao->update([&]{handled=v->ao->draw(cmd,b);});
+        if(handled)return;
+    }
     if(b.native)v->CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,b.native);
     if(b.small){
         const auto& grid=b.grid;
@@ -559,9 +701,10 @@ void VKAPI_CALL DestroyDevice(VkDevice d,const VkAllocationCallbacks* alloc) {
         std::unique_lock lock(registry);
         auto it=devices.find(key(d));
         v=std::move(it->second);
-        devices.erase(it);
+        devices.erase(it);++deviceEpoch;
     }
     if(v->backend) v->report();
+    v->ao.reset();
     v->motion.reset();
     v->backend.reset();
     v->DestroyDevice(d,alloc);
@@ -630,7 +773,8 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
         v->next=gdpa;
 #define GET(name) v->name=(PFN_vk##name)gdpa(*out,"vk" #name);
         INTERCEPT(GET)
-        STRIP_INTERCEPT(GET)
+        STRIP_INTERCEPT(GET) MEMORY_INTERCEPT(GET)
+        if(post::aoMode("NIER_AO_V3")){ AO_INTERCEPT(GET) }
 #undef GET
         bool quad=false;
         if(supported(parent,gpu,quad)) {
@@ -643,6 +787,10 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
                 if(v->CmdDraw && v->CmdBindDescriptorSets && v->CmdPushConstants &&
                    v->CreateSampler && v->DestroySampler && v->UpdateDescriptorSets)
                     v->motion=std::make_unique<Motion>(*out,api);
+                if(auto mode=post::aoMode("NIER_AO_V3");mode && v->motion){
+                    auto ao=std::make_unique<AoV3>();
+                    if(ao->init(*out,api,gdpa,mode,gpu,parent.instance,parent.next))v->ao=std::move(ao);
+                }
                 if(v->motion && quad && v->CreateImage && v->CreateImageView && v->DestroyImage && v->DestroyImageView)
                     v->motion->inputs.supported=true;
                 if(v->motion && v->motion->inputs.supported){
@@ -693,7 +841,10 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice d,const char* name) {
     if(!fn) return nullptr;
     MATCH(DestroyDevice)
     if(v->backend) { INTERCEPT(MATCH) }
-    if(v->motion && v->motion->fastMode()) { STRIP_INTERCEPT(MATCH) }
+    if(v->ao){
+        AO_INTERCEPT(MATCH) MEMORY_INTERCEPT(MATCH)
+    }
+    if(v->motion && v->motion->fastMode()) { STRIP_INTERCEPT(MATCH) MEMORY_INTERCEPT(MATCH) }
     return fn;
 }
 PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i,const char* name) {
@@ -707,7 +858,14 @@ PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i,const char* name)
     auto fn=parent.next(i,name);
     if(!fn) return nullptr;
     MATCH(CreateDevice) MATCH(DestroyInstance) MATCH(DestroyDevice)
-    if(parent.enabled) { INTERCEPT(MATCH) STRIP_INTERCEPT(MATCH) }
+    if(parent.enabled) {
+        INTERCEPT(MATCH) STRIP_INTERCEPT(MATCH) MEMORY_INTERCEPT(MATCH)
+        // Instance lookup can precede device creation. Use the requested
+        // mask here, then gate by the actual supported bits on the device.
+        if(post::aoMode("NIER_AO_V3")){
+            AO_INTERCEPT(MATCH)
+        }
+    }
     return fn;
 }
 }

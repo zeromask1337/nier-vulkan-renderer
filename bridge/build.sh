@@ -59,6 +59,8 @@ patch --batch --fuzz=0 -p1 < "$base/src/window.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/companion.patch"
 patch --batch --no-backup-if-mismatch --fuzz=0 -p1 < "$base/src/menu.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/render-graph.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/v30.patch"
+glslangValidator -V --target-env vulkan1.2 --vn nvrWindCode -o src/dxvk/nvr_wind_spv.h "$base/src/wind.comp"
 as --64 -o "$work/screen.o" "$base/src/screen.s"
 ld -T "$base/src/screen.ld" -o "$out/screen.bin" "$work/screen.o"
 cp "$base/src/nier_window.h" src/dxgi/

@@ -1,0 +1,1818 @@
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index 6770d8d..0aa2876 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -37,6 +37,10 @@ namespace dxvk {
+         m_linear=true;
+         m_present=true;
+         m_seed=2;
++        m_seedOnce=env::getEnvVar("NIER_SEED_ONCE")!="0";
++        m_windQuery=env::getEnvVar("NIER_WIND_QUERY")!="0";
++        auto slice=env::getEnvVar("NIER_SHADOW_SLICE");
++        m_sliceMode=slice=="0"?0:slice=="1"?1:2;
+         m_seedExt = env::getEnvVar("NIER_SEED_EXT") != "0";
+         m_lighting=7;
+         m_shadowCull=3;
+@@ -163,6 +167,7 @@ namespace dxvk {
+   template<typename ContextType>
+   void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DiscardResource(ID3D11Resource* pResource) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+
+     if (!pResource)
+       return;
+@@ -210,6 +215,7 @@ namespace dxvk {
+     const D3D11_RECT*              pRects,
+           UINT                     NumRects) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+
+     // We don't support discarding individual rectangles
+     if (!pResourceView || (NumRects && pRects))
+@@ -298,6 +304,7 @@ namespace dxvk {
+     const D3D11_BOX*                        pSrcBox,
+           UINT                              CopyFlags) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     if (m_depth.pending) m_depth.observe(pSrcResource);
+     if (m_shadow.pending) m_shadow.observe(pSrcResource);
+     if (!m_nierPending.empty()) nierObserve(pSrcResource);
+@@ -373,6 +380,7 @@ namespace dxvk {
+           ID3D11Resource*                   pDstResource,
+           ID3D11Resource*                   pSrcResource) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     if (m_depth.pending) m_depth.observe(pSrcResource);
+     if (m_shadow.pending) m_shadow.observe(pSrcResource);
+     if (!m_nierPending.empty()) nierObserve(pSrcResource);
+@@ -700,7 +708,6 @@ namespace dxvk {
+           FLOAT                             Depth,
+           UINT8                             Stencil) {
+     D3D10DeviceLock lock = LockContext();
+-
+     auto dsv = static_cast<D3D11DepthStencilView*>(pDepthStencilView);
+
+     if (!dsv)
+@@ -724,6 +731,8 @@ namespace dxvk {
+     AddCost(GpuCostEstimate::Transfer);
+
+     VkClearValue clearValue;
++    if (m_plan && (aspectMask&VK_IMAGE_ASPECT_DEPTH_BIT) &&
++        dsv->GetImageViewPtr()->image()==m_planDepth->image()) m_plan->depthClear(Depth);
+     if (m_depth.pending && dsv->GetImageViewPtr()->image() == m_depth.dst)
+       m_depth.retire(aspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+     clearValue.depthStencil.depth   = Depth;
+@@ -747,6 +756,7 @@ namespace dxvk {
+     const D3D11_RECT*                       pRect,
+           UINT                              NumRects) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+
+     if (NumRects && !pRect)
+       return;
+@@ -827,6 +837,7 @@ namespace dxvk {
+   template<typename ContextType>
+   void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::GenerateMips(ID3D11ShaderResourceView* pShaderResourceView) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+
+     auto view = static_cast<D3D11ShaderResourceView*>(pShaderResourceView);
+
+@@ -873,6 +884,7 @@ namespace dxvk {
+           UINT                              SrcSubresource,
+           DXGI_FORMAT                       Format) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     if (m_depth.pending) m_depth.observe(pSrcResource);
+     if (m_shadow.pending) m_shadow.observe(pSrcResource);
+     if (!m_nierPending.empty()) nierObserve(pSrcResource);
+@@ -1136,6 +1148,7 @@ namespace dxvk {
+   template<typename ContextType>
+   void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawAuto() {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+
+     D3D11Buffer* buffer = m_state.ia.vertexBuffers[0].buffer.ptr();
+
+@@ -1260,6 +1273,7 @@ namespace dxvk {
+           ID3D11Buffer*   pBufferForArgs,
+           UINT            AlignedByteOffsetForArgs) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     SetDrawBuffers(pBufferForArgs, nullptr);
+
+     if (!ValidateDrawBufferSize(pBufferForArgs, AlignedByteOffsetForArgs, sizeof(VkDrawIndexedIndirectCommand)))
+@@ -1298,6 +1312,7 @@ namespace dxvk {
+           ID3D11Buffer*   pBufferForArgs,
+           UINT            AlignedByteOffsetForArgs) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     SetDrawBuffers(pBufferForArgs, nullptr);
+
+     if (!ValidateDrawBufferSize(pBufferForArgs, AlignedByteOffsetForArgs, sizeof(VkDrawIndirectCommand)))
+@@ -1337,6 +1352,7 @@ namespace dxvk {
+           UINT            ThreadGroupCountY,
+           UINT            ThreadGroupCountZ) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+
+     if (unlikely(!ThreadGroupCountX || !ThreadGroupCountY || !ThreadGroupCountZ))
+       return;
+@@ -1360,6 +1376,7 @@ namespace dxvk {
+           ID3D11Buffer*   pBufferForArgs,
+           UINT            AlignedByteOffsetForArgs) {
+     D3D10DeviceLock lock = LockContext();
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     SetDrawBuffers(pBufferForArgs, nullptr);
+
+     if (!ValidateDrawBufferSize(pBufferForArgs, AlignedByteOffsetForArgs, sizeof(VkDispatchIndirectCommand)))
+@@ -3877,7 +3894,7 @@ namespace dxvk {
+       if (m_bounded && limitEffect(draw,draw.vertexCount,false)) return;
+
+     // Batch consecutive draws if there are no state changes
+-    if (m_csDataType == D3D11CmdType::Draw) {
++    if (!m_plan && m_csDataType == D3D11CmdType::Draw) {
+       auto* drawInfo = m_csChunk->pushData(m_csData, 1u);
+
+       if (likely(drawInfo)) {
+@@ -3911,6 +3928,29 @@ namespace dxvk {
+       }
+       return true;
+     };
++    if (unlikely(bool(m_plan)) && !m_atlas && draw.vertexCount==4) {
++      const auto& s=m_state;
++      const auto& b=s.cbv[D3D11ShaderType::ePixel].buffers[10];
++      const uint8_t* src=b.buffer && !b.constantOffset && b.constantBound==23
++        ? b.buffer->readScene(m_depth.frame,368) : nullptr;
++      bool bound=false;
++      for (auto& srv:s.srv[D3D11ShaderType::ePixel].views)
++        if (srv && srv->GetImageViewPtr() && srv->GetImageViewPtr()->image()==m_planDepth->image()) bound=true;
++      unsigned issue=0;
++      if (!src || b.buffer->Desc()->ByteWidth!=368) issue|=nvr30::Constants;
++      if (!bound) issue|=nvr30::Source;
++      if (!displayStrip()) issue|=nvr30::Strip;
++      if (!s.vs || !s.ps || s.vs->GetCommonShader()->GetName()!="vs.05b2d0e65872353e9501b61d5c65c1fe" ||
++          s.ps->GetCommonShader()->GetName()!="fs.096e7389bcb3fd0ef4ef37da4cc1e426") issue|=nvr30::Program;
++      if (issue) m_plan->reject(issue);
++      else {
++        auto plan=std::move(m_plan);
++        std::memcpy(plan->current.data(),src,368);
++        auto slot=D3D11ShaderResourceMapping::computeCbvBinding(D3D11ShaderType::ePixel,10);
++        EmitCs([plan,draw,slot](DxvkContext* ctx) { ctx->atlasConsumer(plan,draw,slot); });
++        return;
++      }
++    }
+     if (m_sceneCopy && displayStrip() && acceptSceneCopy()) {
+       EmitCs<true,false,true>([ticket = m_sceneCopy,draw](DxvkContext* ctx) {
+         if (!ticket->redirect) ctx->draw(1u,&draw,true);
+@@ -4419,19 +4459,26 @@ namespace dxvk {
+       auto batch=std::make_shared<DepthPrefix>();
+       batch->fragment=s.ps->GetCommonShader()->GetShader();
+       batch->initial=rec;
++      if (m_seedOnce) batch->winners.reset(new (std::nothrow) nvr30::SeedBatch);
+       if (!m_seedBatches) FlushCsChunk();
+       ++m_seedBatches;
+       EmitCs([batch](DxvkContext* ctx){ batch->run(ctx); });
+       m_prefix=std::move(batch);
+     }
++    typename DepthPrefix::Draw* placed=nullptr;
+     if (m_seedCandidate) {
+       m_prefix->indices+=cmd.indexCount;
+-      m_prefix->early.emplace_back(std::move(rec));
++      placed=&m_prefix->early.emplace_back(std::move(rec));
+     } else if (unlikely(m_secondaryDistance!=0.)) {
+       if (!m_prefix->secondary)
+         m_prefix->secondary.reset(new (std::nothrow) nier::SecondarySeeds<typename DepthPrefix::Draw>());
+-      if (m_prefix->secondary) m_prefix->secondary->add(m_secondaryDistance,std::move(rec));
++      if (m_prefix->secondary) placed=m_prefix->secondary->add(m_secondaryDistance,std::move(rec));
+     }
++    if (placed && m_prefix->winners && cb.buffer->scene.gen &&
++        s.cbv[D3D11ShaderType::eVertex].buffers[0].buffer &&
++        s.cbv[D3D11ShaderType::eVertex].buffers[0].buffer->readScene(m_depth.frame,128) &&
++        cb.buffer->readScene(m_depth.frame,64) && i.buffer->GetCookie() && v.buffer->GetCookie())
++      m_candidate=placed;
+   }
+
+   template<typename ContextType>
+@@ -4670,7 +4717,7 @@ namespace dxvk {
+     if (m_csDataType==D3D11CmdType::DrawIndexed && m_litBatch==256) {
+       auto* next=m_csChunk->pushData(m_csData,1u);
+       if (next) {
+-        new(next) VkDrawIndexedIndirectCommand(draw);
++        recordOriginal(next,draw);
+         return true;
+       }
+     }
+@@ -4678,14 +4725,73 @@ namespace dxvk {
+     EmitCsCmd<VkDrawIndexedIndirectCommand>(D3D11CmdType::DrawIndexed,1u,
+       [index=cache.positionIndex,vertex=cache.positionVertex,
+        oldIndex=i.buffer->GetBufferSlice(),oldVertex=v.buffer->GetBufferSlice()]
+-       (DxvkContext* ctx,const VkDrawIndexedIndirectCommand* draws,size_t count) mutable {
++       (DxvkContext* ctx,VkDrawIndexedIndirectCommand* draws,size_t count) mutable {
++        if (unlikely(ctx->hasSeedFilter())) {
++          count=ctx->filterSeedBatch(draws,count);
++          if (!count) return;
++        }
+         ctx->bindIndexBuffer(DxvkBufferSlice(std::move(index)),VK_INDEX_TYPE_UINT32);
+         ctx->bindVertexBuffer(0,DxvkBufferSlice(std::move(vertex)),12u);
+         ctx->drawIndexed(count,draws);
+         ctx->bindIndexBuffer(std::move(oldIndex),VK_INDEX_TYPE_UINT32);
+         ctx->bindVertexBuffer(0,std::move(oldVertex),28u);
+       });
+-    new (m_csData->first()) VkDrawIndexedIndirectCommand(draw);
++    recordOriginal(m_csData->first(),draw);
++    return true;
++  }
++
++  template<typename ContextType>
++  bool D3D11CommonContext<ContextType>::tryWind(const VkDrawIndexedIndirectCommand& draw,unsigned variant) {
++    auto& s=m_state;
++    if (!s.vs || !s.ps) return false;
++    auto vs=s.vs->GetCommonShader();
++    auto ps=s.ps->GetCommonShader();
++    // Exact source IDs of the a0f4d50e depth / fa71ac4b+a21e5ca4 lit pair.
++    bool lit=vs->GetName()=="vs.386cf865a6c68fee7871c6768b999cdd" &&
++             ps->GetName()=="fs.06f5e95fe7f8e3459799bdad491996e8";
++    if (!lit && !(vs->GetName()=="vs.650f14a9a14b0a0759e2586ef72a2c99" && ps->seedRole==3)) return false;
++    unsigned role=lit?2:1;
++    auto reject=[&](uint64_t reason) {
++      EmitCs([role,reason](DxvkContext* ctx){ctx->windReject(role,reason);});
++      return false;
++    };
++    auto& ia=s.ia;
++    bool stream=false;
++    for (auto& t:s.so.targets) if (t.buffer) stream=true;
++    auto issues=nvr30::windIssues(lit,variant,draw,!!s.gs,!!s.hs,!!s.ds,!!s.pr.predicateObject,
++      !!m_depth.queries,!s.om.dsv,!!vs->GetBindingMask().uavMask,!!ps->GetBindingMask().uavMask,
++      ia.primitiveTopology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,stream);
++    if (issues) return reject(issues);
++    if (variant && !nvr30::litShader(*ps,variant)) return reject(1ull<<37);
++    if (!ia.inputLayout || !nvr30::windLayout(*ia.inputLayout.ptr(),lit)) return reject(2);
++    auto& ib=ia.indexBuffer;
++    auto& v=ia.vertexBuffers;
++    if (!ib.buffer || !v[0].buffer || !v[1].buffer || ib.offset || v[0].offset || v[1].offset ||
++        ib.format!=DXGI_FORMAT_R32_UINT || v[0].stride!=28 || v[1].stride<8 || !ib.buffer->mesh ||
++        !v[0].buffer->mesh || v[1].buffer->Desc()->Usage!=D3D11_USAGE_IMMUTABLE) return reject(4);
++    auto key=std::make_shared<nvr30::WindKey>();
++    key->stride=v[1].stride;
++    key->draw=draw;
++    key->cookies[0]=ib.buffer->GetCookie();
++    key->cookies[1]=v[0].buffer->GetCookie();
++    key->cookies[2]=v[1].buffer->GetCookie();
++    unsigned off=0;
++    for (unsigned j=0;j<3;j++) {
++      constexpr unsigned slots[]={0,2,11}, sizes[]={128,48,5696};
++      auto& cb=s.cbv[D3D11ShaderType::eVertex].buffers[slots[j]];
++      if (!cb.buffer || cb.constantOffset || cb.constantBound*16<sizes[j]) return reject(8);
++      auto data=cb.buffer->readScene(m_depth.frame,sizes[j]);
++      if (!data) return reject(8);
++      key->slots[j]=D3D11ShaderResourceMapping::computeCbvBinding(D3D11ShaderType::eVertex,slots[j]);
++      key->cookies[j+3]=cb.buffer->GetCookie();
++      key->generation[j]=cb.buffer->scene.gen;
++      std::memcpy(key->bytes+off,data,sizes[j]);
++      off+=sizes[j];
++    }
++    for (auto cookie:key->cookies) if (!cookie) return reject(8);
++    EmitCs([key,role,shader=variant?nvr30::litShader(*ps,variant):nullptr](DxvkContext* ctx) {
++      ctx->windDraw(*key,role,shader);
++    });
+     return true;
+   }
+
+@@ -4718,6 +4824,44 @@ namespace dxvk {
+             }
+           }
+         }
++        if (unlikely(bool(m_plan))) {
++          auto& s=m_state;
++          unsigned bit=nvr30::immediateTile(s.rs);
++          auto& p=*m_plan;
++          if (!bit) p.reject(nvr30::Tile);
++          if (!m_atlas || !s.om.dsv || s.om.dsv->GetImageViewPtr()!=m_planDepth.ptr())
++            p.reject(nvr30::Target);
++          if (!s.om.dsState || !s.om.dsState->Desc().DepthEnable || s.om.dsState->Desc().StencilEnable ||
++              s.om.dsState->Desc().DepthFunc!=D3D11_COMPARISON_LESS_EQUAL) p.reject(nvr30::Depth);
++          auto vs=s.vs ? s.vs->GetCommonShader() : nullptr;
++          auto ps=s.ps ? s.ps->GetCommonShader() : nullptr;
++          if (!vs || (!nier::shadow(vs->shape) &&
++              vs->GetName()!="vs.9767136f374655273bf4920cbb0c6b22" &&
++              vs->GetName()!="vs.53994f65900e6c5f0eefbc786f2ea9c0")) p.reject(nvr30::Vertex);
++          if (ps && !ps->depthOnly && ps->GetName()!="fs.0026b14b5dd54fa38fdeb9562a045062")
++            p.reject(nvr30::Pixel);
++          if (s.hs || s.ds || s.gs || s.pr.predicateObject || m_depth.queries ||
++              (vs && vs->GetBindingMask().uavMask) || (ps && ps->GetBindingMask().uavMask))
++            p.reject(nvr30::SideEffects);
++          for (auto& t:s.so.targets) if (t.buffer) p.reject(nvr30::SideEffects);
++          if (!p.started && m_atlas) {
++            p.started=true;
++            if (bit!=1) p.reject(nvr30::Order);
++            // Snapshot C0 on the immediate thread. No CS reads from the
++            // mutable consumer packet until the R10 command executes.
++            const auto& b=s.cbv[D3D11ShaderType::eVertex].buffers[5];
++            const auto* src=b.buffer && !b.constantOffset && b.constantBound>=8
++              ? b.buffer->readScene(m_depth.frame,128) : nullptr;
++            nvr30::Light light={};
++            if (src) std::memcpy(light.data(),src,128);
++            else p.reject(nvr30::Snapshot);
++            EmitCs([plan=m_plan,atlas=m_atlas,view=m_planDepth,light,mode=m_sliceMode,
++                    known=bool(src && bit==1 && m_plan->valid)](DxvkContext* ctx) {
++              ctx->atlasBegin(plan,view,light,mode,known,atlas->drop);
++            });
++          }
++          m_plan->tiles|=bit;
++        }
+         m_seedCandidate=false;
+         if (nierCull(draw)) return;
+       }
+@@ -4728,8 +4872,7 @@ namespace dxvk {
+     if constexpr (!IsDeferred)
+       if (m_present && nierQuad(draw)) return;
+     if constexpr (!IsDeferred)
+-      if (m_seed) depthSeed(draw);
+-
++      if (m_seed) { m_candidate=nullptr; depthSeed(draw); }
+     if constexpr (!IsDeferred)
+       if (m_weld && bindPositions(draw)) return;
+     // Batch consecutive draws if there are no state changes
+@@ -4774,11 +4917,13 @@ namespace dxvk {
+         }
+       }
+     }
++    if constexpr (!IsDeferred)
++      if (unlikely(m_windQuery && draw.indexCount==8394 && draw.instanceCount==89) && tryWind(draw,variant)) return;
+     if (m_csDataType == D3D11CmdType::DrawIndexed && m_litBatch==variant) {
+       auto* drawInfo = m_csChunk->pushData(m_csData, 1u);
+
+       if (likely(drawInfo)) {
+-        new (drawInfo) VkDrawIndexedIndirectCommand(draw);
++        recordOriginal(drawInfo,draw);
+         return;
+       }
+     }
+@@ -4787,20 +4932,23 @@ namespace dxvk {
+     if (variant) {
+       const auto* ps=m_state.ps->GetCommonShader();
+       EmitCsCmd<VkDrawIndexedIndirectCommand>(D3D11CmdType::DrawIndexed,1u,
+-        [shader=variant&4u ? ps->surface[variant&3u] :
+-                variant&8u ? ps->cube[variant&3u] : ps->fast[variant-1]](DxvkContext* ctx,
++        [shader=nvr30::litShader(*ps,variant)](DxvkContext* ctx,
+           const VkDrawIndexedIndirectCommand* draws,size_t count) mutable {
+           ctx->drawLit(count,draws,std::move(shader));
+         });
+-      new (m_csData->first()) VkDrawIndexedIndirectCommand(draw);
++      recordOriginal(m_csData->first(),draw);
+       return;
+     }
+     EmitCsCmd<VkDrawIndexedIndirectCommand>(D3D11CmdType::DrawIndexed, 1u,
+-      [] (DxvkContext* ctx, const VkDrawIndexedIndirectCommand* draws, size_t count) {
++      [] (DxvkContext* ctx,VkDrawIndexedIndirectCommand* draws,size_t count) {
++        if (unlikely(ctx->hasSeedFilter())) {
++          count=ctx->filterSeedBatch(draws,count);
++          if (!count) return;
++        }
+         ctx->drawIndexed(count, draws);
+       });
+
+-    new (m_csData->first()) VkDrawIndexedIndirectCommand(draw);
++    recordOriginal(m_csData->first(),draw);
+   }
+
+
+@@ -4977,6 +5125,10 @@ namespace dxvk {
+             m_shadow.start = m_depth.frame;
+             m_shadow.candidates++;
+             m_atlas = std::make_shared<Atlas>();
++            if (m_sliceMode) {
++              m_planDepth=attachments.depth.view;
++              m_plan=std::make_shared<nvr30::Packet>();
++            }
+             m_shadowGroup = m_atlas;
+             m_shadow.pending = std::shared_ptr<nier::DepthTicket>(m_atlas,&m_atlas->ticket);
+             }
+diff --git a/src/d3d11/d3d11_context.h b/src/d3d11/d3d11_context.h
+index 89b456a..f76b8a9 100644
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -827,6 +827,8 @@ namespace dxvk {
+       bool drop = false;
+     };
+     std::shared_ptr<Atlas> m_atlas;
++    std::shared_ptr<nvr30::Packet> m_plan;
++    Rc<DxvkImageView> m_planDepth;
+     std::weak_ptr<Atlas> m_shadowGroup;
+     ID3D11Resource* m_shadowTarget = nullptr;
+     Rc<DxvkImage> m_lastAtlasClear;
+@@ -888,6 +890,7 @@ namespace dxvk {
+       struct Draw {
+         DxvkBufferSlice vertex, index, object;
+         VkDrawIndexedIndirectCommand cmd;
++        const VkDrawIndexedIndirectCommand* original=nullptr;
+         void bind(DxvkContext* ctx) {
+           ctx->bindIndexBuffer(std::move(index), VK_INDEX_TYPE_UINT32);
+           ctx->bindVertexBuffer(0,std::move(vertex),28);
+@@ -899,25 +902,45 @@ namespace dxvk {
+       std::vector<Draw> early;
+       std::unique_ptr<nier::SecondarySeeds<Draw>> secondary;
+       Draw initial;
++      std::unique_ptr<nvr30::SeedBatch> winners;
++      void execute(DxvkContext* ctx, Draw& d) {
++        d.bind(ctx);
++        nvr30::Token* token=nullptr;
++        if (d.original && winners && winners->used<36) {
++          auto& entry=winners->add(d.original);
++          token=&entry.token;
++          token->draw=d.cmd;
++          token->sameChunk=true;
++          token->cameraSlot=D3D11ShaderResourceMapping::computeCbvBinding(D3D11ShaderType::eVertex,0);
++          token->objectSlot=D3D11ShaderResourceMapping::computeCbvBinding(D3D11ShaderType::eVertex,11);
++        }
++        ctx->seedDraw(token,d.cmd);
++      }
+       uint32_t draws=0, indices=0;
+       void run(DxvkContext* ctx) {
++        ctx->clearSeedFilter();
+         if ((early.empty() && !secondary) || draws<40) return;
+         if (fragment) ctx->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(nullptr);
+-        for (auto& draw: early) {
+-          draw.bind(ctx);
+-          ctx->drawIndexed(1,&draw.cmd);
+-        }
++        for (auto& draw: early) execute(ctx,draw);
+         if (secondary)
+-          secondary->append(early.size(),indices,[ctx](Draw& draw) {
+-            draw.bind(ctx);
+-            ctx->drawIndexed(1,&draw.cmd);
+-          });
++          secondary->append(early.size(),indices,[this,ctx](Draw& draw) { execute(ctx,draw); });
+         initial.bind(ctx);
+         if (fragment) ctx->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(std::move(fragment));
++        if (winners && winners->used) ctx->setSeedFilter(std::move(winners));
+       }
+     };
+     std::shared_ptr<DepthPrefix> m_prefix;
+     uint32_t m_seed=0,m_seedBatches=0;
++    bool tryWind(const VkDrawIndexedIndirectCommand&,unsigned);
++    bool m_seedOnce=false, m_windQuery=false;
++    unsigned m_sliceMode=0;
++    typename DepthPrefix::Draw* m_candidate=nullptr;
++    void recordOriginal(void* ptr,const VkDrawIndexedIndirectCommand& draw) {
++      auto original=new(ptr) VkDrawIndexedIndirectCommand(draw);
++      // EmitCsCmd resets the prefix before handing a full chunk to CS.
++      if (m_prefix && m_candidate) m_candidate->original=original;
++      m_candidate=nullptr;
++    }
+     bool m_seedCandidate=false, m_seedExt=false;
+     double m_secondaryDistance=0.;
+     void depthSeed(const VkDrawIndexedIndirectCommand& draw);
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 0245b29..45fa68b 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -133,6 +133,7 @@ namespace dxvk {
+     if (unlikely(!query->DoBegin()))
+       return;
+     ++m_depth.queries;
++    if (m_plan) m_plan->reject(nvr30::Interrupted);
+     if (m_atlas) m_shadow.retire();
+
+     EmitCs([cQuery = Com<D3D11Query, false>(query)]
+@@ -240,6 +241,7 @@ namespace dxvk {
+           ID3D11CommandList*  pCommandList,
+           BOOL                RestoreContextState) {
+     D3D10DeviceLock lock = LockContext();
++    m_plan.reset();
+     m_shadow.retire();
+     m_depth.retire();
+     m_nierPending.clear();
+@@ -811,6 +813,7 @@ namespace dxvk {
+     if (!pState)
+       return;
+
++    m_plan.reset();
+     m_shadow.retire();
+     m_depth.retire();
+     m_nierPending.clear();
+@@ -928,6 +931,8 @@ namespace dxvk {
+       m_cullBudget={};
+       m_fx={};
+       m_lastAtlasClear=nullptr;
++      m_plan.reset();
++      m_planDepth=nullptr;
+       if (d.frame-m_shadow.start>1u) m_shadow.retire();
+       if (!(d.frame % 3600u)) {
+         const auto& g=d.statsGeo;
+diff --git a/src/dxvk/dxvk_buffer.h b/src/dxvk/dxvk_buffer.h
+index 003fb74..390aea0 100644
+--- a/src/dxvk/dxvk_buffer.h
++++ b/src/dxvk/dxvk_buffer.h
+@@ -335,6 +335,8 @@ namespace dxvk {
+      * \brief Retrieves resource ID for barrier tracking
+      * \returns Unique resource ID
+      */
++    uint32_t nvrGeneration() const { return m_version; }
++
+     bit::uint48_t getResourceId() const {
+       constexpr static size_t Align = alignof(DxvkResourceAllocation);
+       return bit::uint48_t(reinterpret_cast<uintptr_t>(m_storage.ptr()) / (Align & -Align));
+diff --git a/src/dxvk/dxvk_cmdlist.cpp b/src/dxvk/dxvk_cmdlist.cpp
+index 53d72f4..c4ea649 100644
+--- a/src/dxvk/dxvk_cmdlist.cpp
++++ b/src/dxvk/dxvk_cmdlist.cpp
+@@ -229,6 +229,7 @@ namespace dxvk {
+     m_nvrJoin = !device->canUseDescriptorHeap() && !device->canUseDescriptorBuffer()
+       && env::getEnvVar("SteamAppId") == "524220" && env::getExeName() == "NieRAutomata.exe"
+       && env::getEnvVar("NIER_JOIN_RELEASE") != "0";
++    m_nvrExtend = m_nvrJoin && env::getEnvVar("NIER_JOIN_RELEASE") != "1";
+
+     const auto& graphicsQueue = m_device->queues().graphics;
+     const auto& transferQueue = m_device->queues().transfer;
+@@ -388,6 +389,10 @@ namespace dxvk {
+     VkDependencyInfo d = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+     d.memoryBarrierCount = 1;
+     d.pMemoryBarriers = &m_nvrMemory;
++    if (m_release.first.image) {
++      d.imageMemoryBarrierCount = 1;
++      d.pImageMemoryBarriers = &m_release.first;
++    }
+     m_statCounters.addCtr(DxvkStatCounter::CmdBarrierCount, 1);
+     m_vkd->vkCmdPipelineBarrier2(m_cmd.cmdBuffers[uint32_t(DxvkCmdBuffer::ExecBuffer)], &d);
+   }
+@@ -409,8 +414,9 @@ namespace dxvk {
+       bool depth = m.srcStageMask == 0x38c
+         && m.srcAccessMask == 0x400 && m.dstAccessMask == 0x1e20;
+       if (m.sType != VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 || m.pNext
+-       || m.dstStageMask != 0x1001ff8 || !(color || depth))
++       || ((m.dstStageMask != 0x1001ff8 || !(color || depth)) && !(m_nvrExtend && nvr30::release(m))))
+         return false;
++      m_release = {};
+       m_nvrMemory = m; // Own the data. The caller immediately clears the batch.
+       ++nier_graph::joinRelHeld;
+       m_nvrWindow = NvrWindow::Held;
+@@ -421,6 +427,32 @@ namespace dxvk {
+       return false;
+
+     auto image = *info.pImageMemoryBarriers;
++    if (m_nvrExtend) {
++      if (!image.image) return false;
++      bool hold = !m_release.first.image && nvr30::transition(image,false)
++        && (m_nvrMemory.srcStageMask==0x484 || m_nvrMemory.srcStageMask==0x48c);
++      if (hold && nvr30::release(m_nvrMemory)) {
++        image.srcStageMask |= m_nvrMemory.srcStageMask;
++        image.srcAccessMask |= m_nvrMemory.srcAccessMask;
++        m_release.first = image;
++        ++nier_graph::joinRelJoined;
++        return true;
++      }
++      if (m_release.append(m_nvrMemory,image)) {
++        VkImageMemoryBarrier2 pair[] = { m_release.first,image };
++        VkDependencyInfo d = info;
++        d.memoryBarrierCount = 1;
++        d.pMemoryBarriers = &m_nvrMemory;
++        d.imageMemoryBarrierCount = m_release.first.image ? 2 : 1;
++        d.pImageMemoryBarriers = pair + (2-d.imageMemoryBarrierCount);
++        ++nier_graph::joinRelJoined;
++        m_nvrWindow = NvrWindow::Closed;
++        m_statCounters.addCtr(DxvkStatCounter::CmdBarrierCount, 1);
++        m_vkd->vkCmdPipelineBarrier2(m_cmd.cmdBuffers[uint32_t(DxvkCmdBuffer::ExecBuffer)], &d);
++        return true;
++      }
++      if (m_release.first.image) return false;
++    }
+     auto& r = image.subresourceRange;
+     if (image.sType != VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 || image.pNext
+      || image.srcQueueFamilyIndex != VK_QUEUE_FAMILY_IGNORED
+@@ -529,4 +561,5 @@ namespace dxvk {
+   void DxvkCommandList::reset() {
++    m_nvrInside=false;
+     // Drop unrecorded state only when abandoning/resetting an entire list.
+     m_nvrWindow = NvrWindow::Closed;
+     // We will re-apply heap bindings first thing in a
+diff --git a/src/dxvk/dxvk_cmdlist.h b/src/dxvk/dxvk_cmdlist.h
+index 47d8bcf..0e86d73 100644
+--- a/src/dxvk/dxvk_cmdlist.h
++++ b/src/dxvk/dxvk_cmdlist.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "nvr_join.h"
+
+ #include <limits>
+
+@@ -586,6 +587,7 @@ namespace dxvk {
+       m_cmd.execCommands |= cmdBuffer == DxvkCmdBuffer::ExecBuffer;
+
+       m_vkd->vkCmdBeginRendering(getCmdBuffer(cmdBuffer), pRenderingInfo);
++      if (cmdBuffer==DxvkCmdBuffer::ExecBuffer) m_nvrInside=true;
+     }
+
+
+@@ -927,6 +929,7 @@ namespace dxvk {
+     void cmdEndRendering(
+             DxvkCmdBuffer             cmdBuffer) {
+       m_vkd->vkCmdEndRendering(getCmdBuffer(cmdBuffer));
++      if (cmdBuffer==DxvkCmdBuffer::ExecBuffer) m_nvrInside=false;
+       if (m_nvrJoin && cmdBuffer == DxvkCmdBuffer::ExecBuffer && !m_execBuffer)
+         m_nvrWindow = NvrWindow::Ended;
+     }
+@@ -962,6 +965,10 @@ namespace dxvk {
+       const VkDependencyInfo*       dependencyInfo,
+             bool                    privateTransition = false) {
+       m_cmd.execCommands |= cmdBuffer == DxvkCmdBuffer::ExecBuffer;
++      if (unlikely(m_nvrExtend && !m_nvrInside && m_nvrWindow==NvrWindow::Closed &&
++          cmdBuffer==DxvkCmdBuffer::ExecBuffer && !m_execBuffer && dependencyInfo->memoryBarrierCount==1 &&
++          nvr30::release(*dependencyInfo->pMemoryBarriers)))
++        m_nvrWindow=NvrWindow::Ended;
+       if (unlikely(m_nvrWindow != NvrWindow::Closed)
+        && cmdBuffer == DxvkCmdBuffer::ExecBuffer && !m_execBuffer
+        && (m_nvrWindow == NvrWindow::Ended || privateTransition)
+@@ -1336,9 +1343,10 @@ namespace dxvk {
+
+     bool m_descriptorHeapInvalidated = false;
+
+-    // Only the first two commands after primary EndRendering can participate.
++    // Only consecutive commands after primary EndRendering can participate.
+     enum class NvrWindow : uint8_t { Closed, Ended, Held };
+-    bool m_nvrJoin = false;
++    bool m_nvrJoin = false, m_nvrExtend = false, m_nvrInside = false;
++    nvr30::Release m_release;
+     NvrWindow m_nvrWindow = NvrWindow::Closed;
+     VkMemoryBarrier2 m_nvrMemory = { };
+     bool nvrTryBarrier(const VkDependencyInfo& info);
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 137772b..5a5c0f9 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -8,6 +8,7 @@
+ #include "dxvk_device.h"
+ #include "nier_graph.h"
+ #include "dxvk_context.h"
++#include "nvr_wind.h"
+ #include "../util/util_env.h"
+ #ifdef NIER_RESOLVE_LAB
+ #include <fstream>
+@@ -22,3 +23,15 @@
++  struct DxvkContext::WindState {
++    Rc<WindSlot> ring[6],slot;
++    Rc<DxvkImage> image;
++    nvr30::WindBook book;
++    nvr30::WindKey key;
++    nvr30::Identity identity;
++    nvr30::Slice cb[3]={};
++    uint64_t issued=0,copies=0,used=0,reason=0;
++    unsigned role=0;
++    bool seen=false;
++  };
++
+   DxvkContext::DxvkContext(const Rc<DxvkDevice>& device)
+   : m_device      (device),
+     m_common      (&device->m_objects),
+@@ -51,10 +64,17 @@ namespace dxvk {
+               m_reduceVolume = (bits & need) == need;
+             }
+             if (m_nierShadow) {
++              // An unset or malformed override keeps the conservative ceiling.
++              auto bound=env::getEnvVar("NIER_SHADOW_MAX_TEXELS");
++              if (!bound.empty() && bound.size()<=2 && bound.find_first_not_of("0123456789")==std::string::npos)
++                m_sliceLimit=std::min(32, std::atoi(bound.c_str()));
+               m_foldClears = nier_graph::mode(env::getEnvVar("NIER_FOLD_CLEARS"));
+               m_drFast = nier_graph::mode(env::getEnvVar("NIER_DR_FAST"));
+             }
+             m_reconstruct = m_nierShadow && env::getEnvVar("NIER_DISTANCE") != "color";
++            if (m_reconstruct && env::getEnvVar("NIER_WIND_QUERY")!="0" &&
++                !device->canUseDescriptorHeap() && !device->canUseDescriptorBuffer())
++              m_wind=std::make_shared<WindState>();
+             if (m_reconstruct && m_device->features().nvFramebufferMixedSamples) {
+               auto hdr = env::getEnvVar("NIER_HDR");
+               m_fxMode = hdr == "coverage" ? 1u : hdr == "direct" ? 9u : 0u;
+@@ -130,2 +150,3 @@ namespace dxvk {
++    if (m_slice.frames) atlasLog();
+     nvrLogSync();
+   }
+@@ -160,6 +181,19 @@ namespace dxvk {
+
+
+   void DxvkContext::endFrame() {
++    clearSeedFilter();
++    if (m_wind) {
++      auto& w=*m_wind;
++      if (!(m_nierFrame%600))
++        Logger::info(str::format("windQueryIssued=",w.issued," windQueryCopied=",w.copies,
++          " windIndirectUsed=",w.used," windRejectRole=",w.role," windRejectMask=",w.reason));
++      w.slot=nullptr;
++      w.image=nullptr;
++      w.book.reset();
++      w.seen=false;
++      w.role=0;
++      w.reason=0;
++    }
+     nvrFinishClears(true);
+     m_atlasClear = nullptr;
+     if (unlikely((m_foldClears || m_drFast || m_cmd->nvrJoining()) && !(++m_graphFrames % 3600u)))
+@@ -222,6 +256,21 @@ namespace dxvk {
+       m_cropBound=false;
+       m_nierResolved.clear();
+       m_nierAttempts = m_nierHits = m_nierCopies = m_nierCancelled = 0u;
++      if ((m_skippedSeeds || m_seedRejected) && !(m_nierFrame%600))
++        Logger::info(str::format("seedOnceSkipped=",m_skippedSeeds," seedOnceRejectMask=",m_seedRejected));
++      if (m_slice.plan) {
++        // EndFrame is ordered after the last immediate mutation of the packet.
++        m_slice.imm|=m_slice.plan->imm;
++        atlasReject(nvr30::Consumer);
++        m_slice.plan.reset();
++        m_slice.staged=nullptr;
++        m_slice.initialized=false;
++        m_slice.active=15;
++      }
++      if (m_slice.frames && (!m_slice.logged || !((m_nierFrame+1)%600))) {
++        atlasLog();
++        m_slice.logged=true;
++      }
+       m_nierFrame++;
+ #ifdef NIER_RESOLVE_LAB
+       if (!m_nierSwitch.empty() && !(m_nierFrame % 16u)) {
+@@ -262,6 +311,7 @@ namespace dxvk {
+   void DxvkContext::flushCommandList(
+     const VkDebugUtilsLabelEXT*       reason,
+           DxvkSubmitStatus*           status) {
++    clearSeedFilter();
+     // Flush pending descriptor updates and assign the sync
+     // point to the submission
+     if (m_features.any(DxvkContextFeature::DescriptorHeap,
+@@ -307,4 +357,6 @@ namespace dxvk {
+   void DxvkContext::beginQuery(const Rc<DxvkQuery>& query) {
++    ++m_passEpoch;
++    if (m_wind && m_wind->book.pending) windReject(3,16384);
+     m_queryManager.enableQuery(m_cmd, query);
+   }
+
+@@ -464,6 +516,13 @@ namespace dxvk {
+           VkImageAspectFlags    clearAspects,
+           VkClearValue          clearValue,
+           VkImageAspectFlags    discardAspects) {
++    clearSeedFilter();
++    if (imageView && m_state.om.renderTargets.depth.view && imageView->image()==m_state.om.renderTargets.depth.view->image() &&
++        ((clearAspects|discardAspects)&VK_IMAGE_ASPECT_DEPTH_BIT)) {
++      ++m_passEpoch;
++    }
++    if (m_wind && imageView && imageView->image()==m_wind->image &&
++        ((clearAspects|discardAspects)&VK_IMAGE_ASPECT_DEPTH_BIT)) windReject(3,32768);
+     if (unlikely(!m_pendingClears.empty())) {
+       if (m_pendingClears.front().carry && imageView->image() == m_pendingClears.front().op.imageView->image()
+        && clearAspects == VK_IMAGE_ASPECT_COLOR_BIT && !discardAspects) {
+@@ -564,6 +623,8 @@ namespace dxvk {
+           VkExtent3D            extent,
+           VkImageAspectFlags    aspect,
+           VkClearValue          value) {
++    clearSeedFilter();
++    if (m_wind && m_wind->image==imageView->image()) windReject(3,131072);
+     if (unlikely(!m_pendingClears.empty())) {
+       nvrTouchClear(imageView->image());
+     }
+@@ -668,6 +729,7 @@ namespace dxvk {
+           VkDeviceSize          rowAlignment,
+           VkDeviceSize          sliceAlignment,
+           VkFormat              srcFormat) {
++    if (m_wind && m_wind->image==dstImage) windReject(3,131072);
+     if (unlikely(!m_pendingClears.empty())) {
+       nvrTouchClear(dstImage.ptr());
+     }
+@@ -695,6 +757,7 @@ namespace dxvk {
+           VkImageSubresourceLayers srcSubresource,
+           VkOffset3D            srcOffset,
+           VkExtent3D            extent) {
++    if (m_wind && m_wind->image==dstImage) windReject(3,131072);
+     if (unlikely(!m_pendingClears.empty())) {
+       nvrTouchClear(srcImage.ptr());
+       nvrTouchClear(dstImage.ptr());
+@@ -739,6 +802,7 @@ namespace dxvk {
+           VkOffset3D            dstOffset,
+           VkOffset3D            srcOffset,
+           VkExtent3D            extent) {
++    if (m_wind && m_wind->image==dstImage) windReject(3,131072);
+     if (unlikely(!m_pendingClears.empty())) {
+       nvrTouchClear(dstImage.ptr());
+     }
+@@ -983,6 +1047,7 @@ namespace dxvk {
+
+   void DxvkContext::discardImage(
+     const Rc<DxvkImage>&          image) {
++    if (m_wind && m_wind->image==image) windReject(3,131072);
+     if (unlikely(!m_pendingClears.empty())) {
+       nvrTouchClear(image.ptr());
+     }
+@@ -1469,3 +1534,344 @@ namespace dxvk {
++  nvr30::Identity DxvkContext::seedIdentity(const nvr30::Token& t) const {
++    const auto& rt=m_state.om.renderTargets;
++    const auto& d=m_state.dyn;
++    const auto& gp=m_state.gp;
++    const auto& ds=d.depthStencilState;
++    if (!m_distance.depth || !rt.depth.view || rt.depth.view->image()!=m_distance.depth ||
++        gp.state.rs.conservativeMode()!=VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT ||
++        m_distance.read || m_distance.depth->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT ||
++        rt.depth.view->info().format!=VK_FORMAT_D24_UNORM_S8_UINT ||
++        !(vk::getWritableAspectsForLayout(rt.depth.view->info().layout)&VK_IMAGE_ASPECT_DEPTH_BIT) ||
++        !m_flags.test(DxvkContextFlag::GpRenderPassBound) ||
++        m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd) ||
++        !ds.depthTest() || !ds.depthWrite() || ds.stencilTest() || ds.depthCompareOp()!=VK_COMPARE_OP_LESS_OR_EQUAL ||
++        d.depthBounds!=DxvkDepthBounds{0,1} || d.depthBias.depthBiasConstant || d.depthBias.depthBiasSlope ||
++        !gp.shaders.vs || gp.shaders.vs->debugName()!="vs.eac4ef0e3d9c5ac08bd55608bdfaf880" ||
++        (gp.shaders.fs && gp.shaders.fs->debugName()!="fs.2c489581bea68e77ef6f0709c62edf3c") ||
++        gp.shaders.gs || gp.shaders.tcs || gp.shaders.tes || gp.state.ms.enableAlphaToCoverage() ||
++        gp.state.om.feedbackLoop() || m_state.vp.viewportCount!=1 || m_state.vi.vertexStrides[0]!=28 ||
++        m_state.vi.indexType!=VK_INDEX_TYPE_UINT32) return {};
++    for (const auto& c:rt.color) if (c.view) return {};
++    nvr30::Identity key;
++    key.depth=m_distance.depth->handle();
++    key.epoch=m_passEpoch;
++    key.viewport=m_state.vp.viewports[0];
++    key.scissor=m_state.vp.scissorRects[0];
++    key.mask=gp.state.ms.sampleMask();
++    key.cull=d.cullMode;
++    key.face=d.frontFace;
++    key.clip=gp.state.rs.depthClipEnable();
++    unsigned n=0;
++    for (auto* s:{&m_state.vi.vertexBuffers[0],&m_state.vi.indexBuffer,
++                  &m_uniformBuffers[t.cameraSlot],&m_uniformBuffers[t.objectSlot]}) {
++      if (!s->length()) return {};
++      auto a=s->getSliceInfo();
++      key.streams[n++]={a.buffer,a.offset,a.size,s->buffer()->cookie(),s->buffer()->nvrGeneration()};
++    }
++    return key;
++  }
++
++  void DxvkContext::seedDraw(nvr30::Token* token,const VkDrawIndexedIndirectCommand& draw) {
++    m_recordSeed=token;
++    m_seedWatching|=bool(token);
++    drawIndexed(1,&draw);
++    m_recordSeed=nullptr;
++  }
++
++  bool DxvkContext::seedDuplicate(const nvr30::Token& t,const VkDrawIndexedIndirectCommand& draw) {
++    if (!t.match(seedIdentity(t),draw)) {
++      m_seedRejected|=t.executed.depth?2:1;
++      return false;
++    }
++    ++m_skippedSeeds;
++    return true;
++  }
++
++  void DxvkContext::windReject(unsigned role,uint64_t reason) {
++    if (!m_wind) return;
++    auto& w=*m_wind;
++    if (!w.reason) {
++      w.role=role;
++      if (m_nierFrame<8 || !(m_nierFrame%600))
++        Logger::info(str::format("wind frame=",m_nierFrame," windRejectRole=",role,
++          " windRejectMask=",reason," pending=",w.book.pending," copied=",w.book.copied));
++    }
++    w.reason|=reason;
++    w.book.reset();
++    w.image=nullptr;
++  }
++
++  void DxvkContext::windPass(const DxvkFramebufferInfo& fb,const DxvkRenderPassOps& ops) {
++    auto& w=*m_wind;
++    auto z=fb.getDepthTarget().view;
++    if (!z) return;
++    auto c=fb.getColorTarget(0).view;
++    if (!c && !w.slot && !w.seen && m_distance.depth==z->image() && !m_distance.read &&
++        !m_device->perfHints().preferRenderPassOps) {
++      try {
++        for (auto& slot:w.ring) {
++          if (!slot) {
++            Rc<WindSlot> candidate=new WindSlot();
++            if (!candidate->init(m_device.ptr())) break;
++            slot=std::move(candidate);
++          }
++          // The ring owns one reference. Any other reference is a
++          // submission or the active context and prevents recycling.
++          if (!nvr30::retired(*slot)) continue;
++          w.slot=slot;
++          m_cmd->track(slot);
++          m_cmd->cmdResetQueryPool(DxvkCmdBuffer::ExecBuffer,slot->query,0,1);
++          return;
++        }
++      } catch (const DxvkError&) {
++      } catch (const std::bad_alloc&) { }
++      windReject(1,16);
++    }
++    if (!w.book.pending || z->image()!=w.image) return;
++    if (ops.depthOps.loadOpD!=VK_ATTACHMENT_LOAD_OP_LOAD || w.book.depth!=z->image()->handle())
++      return windReject(3,32);
++    if (!w.book.copied && c && c->info().format==VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
++        c->image()->info().sampleCount==VK_SAMPLE_COUNT_8_BIT && m_distance.read) {
++      m_cmd->track(w.slot);
++      w.slot->convert(m_cmd.ptr(),w.key.draw);
++      unbindComputePipeline();
++      w.book.copied=true;
++      ++w.copies;
++    }
++  }
++
++  void DxvkContext::windDraw(const nvr30::WindKey& key,unsigned role,Rc<DxvkShader> variant) {
++    auto normal=[&] {
++      if (variant) drawLit(1,&key.draw,std::move(variant));
++      else drawIndexed(1,&key.draw);
++    };
++    if (!m_wind) return normal();
++    auto& w=*m_wind;
++    const bool lit=role==2;
++    const auto& rt=m_state.om.renderTargets;
++    const auto& gp=m_state.gp;
++    const auto& d=m_state.dyn;
++    const auto& ds=d.depthStencilState;
++    auto z=rt.depth.view;
++    auto c=rt.color[0].view;
++    auto fail=[&](unsigned reason) { windReject(role,reason); normal(); };
++    if (!w.slot || (!lit && w.seen) || !z || z->image()!=m_distance.depth ||
++        z->info().format!=VK_FORMAT_D24_UNORM_S8_UINT || z->image()->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT ||
++        m_state.vp.viewportCount!=1 || !ds.depthTest() || ds.stencilTest() || bool(ds.depthWrite())==lit ||
++        ds.depthCompareOp()!=(lit?VK_COMPARE_OP_EQUAL:VK_COMPARE_OP_LESS_OR_EQUAL) ||
++        d.depthBounds!=DxvkDepthBounds{0,1} || d.depthBias.depthBiasConstant || d.depthBias.depthBiasSlope ||
++        (gp.state.ms.sampleMask()&255)!=255 || gp.state.ms.enableAlphaToCoverage() || gp.state.om.feedbackLoop() ||
++        gp.state.rs.conservativeMode()!=VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT ||
++        gp.state.rs.polygonMode()!=VK_POLYGON_MODE_FILL ||
++        gp.shaders.tcs || gp.shaders.tes || gp.shaders.gs || !gp.shaders.vs || !gp.shaders.fs ||
++        m_state.vi.indexType!=VK_INDEX_TYPE_UINT32 || m_state.vi.vertexStrides[0]!=28 ||
++        z->image()->info().shared || z->image()->info().flags&(VK_IMAGE_CREATE_ALIAS_BIT|VK_IMAGE_CREATE_SPARSE_BINDING_BIT|
++            VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT) ||
++        m_state.vi.vertexStrides[1]!=key.stride || !m_flags.test(DxvkContextFlag::GpRenderPassBound) ||
++        m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd)) return fail(64);
++    if (lit ? (!c || c->info().format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
++        c->image()->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT || !m_distance.read ||
++        gp.shaders.vs->debugName()!="vs.386cf865a6c68fee7871c6768b999cdd" ||
++        gp.shaders.fs->debugName()!="fs.06f5e95fe7f8e3459799bdad491996e8") :
++        (c || m_distance.read || !(vk::getWritableAspectsForLayout(z->info().layout)&VK_IMAGE_ASPECT_DEPTH_BIT) ||
++        gp.shaders.vs->debugName()!="vs.650f14a9a14b0a0759e2586ef72a2c99" ||
++        gp.shaders.fs->debugName()!="fs.2c489581bea68e77ef6f0709c62edf3c")) return fail(128);
++    for (unsigned i=1;i<MaxNumRenderTargets;i++) if (rt.color[i].view) return fail(128);
++    nvr30::Identity id;
++    id.depth=z->image()->handle();
++    id.viewport=m_state.vp.viewports[0];
++    id.scissor=m_state.vp.scissorRects[0];
++    auto& v=id.viewport;
++    auto& sc=id.scissor;
++    if (v.x || v.y!=1440 || v.width!=2560 || v.height!=-1440 || v.minDepth || v.maxDepth!=1 ||
++        sc.offset.x || sc.offset.y || sc.extent.width<2560 || sc.extent.height<1440) return fail(256);
++    id.face=d.frontFace;
++    id.cull=d.cullMode;
++    id.clip=gp.state.rs.depthClipEnable();
++    id.mask=gp.state.ms.sampleMask();
++    unsigned j=0;
++    for (auto* s:{&m_state.vi.indexBuffer,&m_state.vi.vertexBuffers[0],&m_state.vi.vertexBuffers[1]}) {
++      if (!s->length() || s->buffer()->cookie()!=key.cookies[j]) return fail(512);
++      auto b=s->getSliceInfo();
++      id.streams[j++]={b.buffer,b.offset,b.size,s->buffer()->cookie(),s->buffer()->nvrGeneration()};
++    }
++    for (unsigned i=0;i<3;i++) {
++      auto& s=m_uniformBuffers[key.slots[i]];
++      if (!s.length() || s.buffer()->cookie()!=key.cookies[3+i]) return fail(1024);
++      auto b=s.getSliceInfo();
++      nvr30::Slice cb={b.buffer,b.offset,b.size,s.buffer()->cookie(),s.buffer()->nvrGeneration()};
++      if (lit && !(w.cb[i]==cb)) return fail(1024);
++      w.cb[i]=cb;
++    }
++    if (lit && (!w.book.pending || !w.book.copied || w.image!=z->image() ||
++        !w.identity.same(id) || !w.key.same(key))) return fail(2048);
++    if (m_nierShadow) temporalDraw(true);
++    auto old=gp.shaders.fs;
++    if (!lit || variant) bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(Rc<DxvkShader>(variant));
++    if (!commitGraphicsState<true,false>()) {
++      bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(std::move(old));
++      return fail(4096);
++    }
++    m_cmd->track(w.slot);
++    if (lit && w.book.pending && w.book.copied) {
++      auto b=w.slot->data->getSliceInfo();
++      m_cmd->cmdDrawIndexedIndirect(b.buffer,b.offset+8,1,sizeof(key.draw));
++      ++w.used;
++      w.book.reset();
++      w.image=nullptr;
++    } else {
++      if (!lit) {
++        w.seen=true;
++        w.image=z->image();
++        w.identity=id;
++        w.key=key;
++        w.book.start(id.depth);
++        m_cmd->cmdBeginQuery(w.slot->query,0,0);
++      }
++      auto& a=key.draw;
++      m_cmd->cmdDrawIndexed(a.indexCount,a.instanceCount,a.firstIndex,a.vertexOffset,a.firstInstance);
++      if (!lit) {
++        m_cmd->cmdEndQuery(w.slot->query,0);
++        w.book.finish();
++        ++w.issued;
++      }
++    }
++    m_cmd->addStatCtr(DxvkStatCounter::CmdDrawCalls,1u);
++    bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(std::move(old));
++  }
++
++  void DxvkContext::atlasLog() const {
++    const auto& a=m_slice;
++    Logger::info(str::format("shadowSliceFrames=",a.frames," shadowSliceSkippedDraws=",a.skipped,
++      " shadowSliceC2Hits=",a.c2," shadowSliceC3Hits=",a.c3," shadowSliceR10Patches=",a.patches,
++      " shadowSliceInvalidations=",a.invalid," shadowSliceRejectMask=",a.reject,
++      " shadowSliceImmMask=",a.imm));
++  }
++
++  void DxvkContext::atlasReject(unsigned reason) {
++    auto& a=m_slice;
++    if (!reason) return;
++    if (!a.issues) ++a.invalid;
++    a.issues|=reason;
++    if (reason & ~a.reject)
++      Logger::info(str::format("shadowSliceRejectMask=",reason,
++        " actualVer=",a.view->image()->nierVersion()," expectedVer=",a.expected,
++        " m_nierFrame=",m_nierFrame," a.frame=",a.frame));
++    a.reject|=reason;
++  }
++
++  void DxvkContext::atlasBegin(const std::shared_ptr<nvr30::Packet>& plan,
++      const Rc<DxvkImageView>& view,const nvr30::Light& light,unsigned mode,bool known,bool dropped) {
++    auto& a=m_slice;
++    if (a.plan==plan) return;
++    a.plan=plan;
++    a.active=15;
++    a.clear=a.accepted=false;
++    a.staged=nullptr;
++    a.issues=0;
++    a.known=known && dropped;
++    if (!dropped) a.imm|=nvr30::Ticket;
++    auto image=view->image();
++    auto& i=image->info();
++    ++a.frames;
++    unsigned reason=0;
++    if (!a.initialized) reason|=nvr30::Cold;
++    else {
++      if (a.frame+1!=m_nierFrame) reason|=nvr30::Gap;
++      if (a.view!=view) reason|=nvr30::View;
++      if (a.handle!=image->handle()) reason|=nvr30::Handle;
++      if (image->nierVersion()!=a.expected) reason|=nvr30::Epoch;
++      if (!nvr30::lightMatches(&a.paired[12],&light[16])) reason|=nvr30::LightView;
++      if (!nvr30::projection(&a.paired[28],light.data(),m_sliceLimit)) reason|=nvr30::Camera;
++    }
++    if (!known) reason|=nvr30::LightView;
++    if (!dropped) reason|=nvr30::InvalidDraw;
++    if (m_foldClears!=2 || m_nvrLayout!=63 || m_device->perfHints().preferRenderPassOps ||
++        i.format!=VK_FORMAT_D32_SFLOAT || i.sampleCount!=1 || i.extent.width!=2048 ||
++        i.extent.height!=2048 || !nvrTarget(*image) ||
++        image->queryLayout(VkImageSubresource{VK_IMAGE_ASPECT_DEPTH_BIT,0,0})==VK_IMAGE_LAYOUT_UNDEFINED)
++      reason|=nvr30::Layout;
++    a.initialized=false;
++    a.view=view;
++    a.handle=image->handle();
++    if (!reason) {
++      // Reserve before omitting any work. A fence-held slot is never
++      // writable, even if the CPU is more than six frames ahead.
++      try {
++        if (!a.ring[5]) {
++          DxvkBufferCreateInfo b={};
++          b.size=sizeof(nvr30::Planes);
++          b.usage=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
++          b.stages=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++          b.access=VK_ACCESS_UNIFORM_READ_BIT;
++          b.debugName="NVR paired cascade planes";
++          for (auto& slot:a.ring) if (!slot) {
++            Rc<ShadowCache::Slot> next(new ShadowCache::Slot());
++            next->data=m_device->createBuffer(b,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++            if (!next->data || !next->data->mapPtr(0)) break;
++            slot=std::move(next);
++          }
++        }
++        for (unsigned j=0;j<6 && a.ring[5];j++) {
++          auto& slot=a.ring[a.cursor];
++          a.cursor=(a.cursor+1)%6;
++          if (!nvr30::retired(*slot)) continue;
++          a.staged=slot;
++          a.active=nvr30::schedule(mode,m_nierFrame);
++          break;
++        }
++      } catch (const DxvkError&) {
++      } catch (const std::bad_alloc&) { }
++      if (!a.staged) reason|=nvr30::Ring;
++    }
++    atlasReject(reason);
++  }
++
++  void DxvkContext::atlasConsumer(const std::shared_ptr<nvr30::Packet>& plan,VkDrawIndirectCommand draw,uint32_t slot) {
++    auto& a=m_slice;
++    a.imm|=plan->imm;
++    if (a.plan!=plan || !a.accepted) {
++      if (a.plan==plan) {
++        atlasReject(nvr30::Fold);
++        a.plan.reset();
++        a.staged=nullptr;
++        a.active=15;
++      }
++      a.initialized=false;
++      this->draw(1,&draw,true);
++      return;
++    }
++    const bool partial=a.active!=15;
++    bool clean=plan->valid && plan->tiles==15 && a.known;
++    if (!clean) atlasReject(nvr30::InvalidDraw);
++    if (!nvr30::compatible(plan->current,plan->current,m_sliceLimit) ||
++        (partial && !nvr30::compatible(a.paired,plan->current,m_sliceLimit))) {
++      atlasReject(nvr30::Camera);
++      clean=false;
++    }
++    auto old=m_uniformBuffers[slot];
++    auto data=plan->current;
++    if (partial) {
++      // A late cut cannot undo skipped draws. Keep depth and planes
++      // paired for this consumer, then force a complete refresh.
++      for (unsigned k=0;k<4;k++)
++        if (!(a.active&(1u<<k))) nvr30::latch(data,a.paired,k);
++      std::memcpy(a.staged->data->mapPtr(0),data.data(),sizeof(data));
++      m_cmd->track(a.staged);
++      bindUniformBuffer(VK_SHADER_STAGE_FRAGMENT_BIT,slot,DxvkBufferSlice(a.staged->data));
++      ++a.patches;
++    }
++    this->draw(1,&draw,true); // includes all 16 diagonal repairs
++    if (partial) bindUniformBuffer(VK_SHADER_STAGE_FRAGMENT_BIT,slot,std::move(old));
++    a.paired=data;
++    a.epoch=a.expected=a.view->image()->nierVersion();
++    a.witnessed=false;
++    a.frame=m_nierFrame;
++    a.initialized=clean && a.view->image()->handle()==a.handle;
++    a.plan.reset();
++    a.staged=nullptr;
++    a.active=15;
++  }
++
+   void DxvkContext::drawIndexed(
+           uint32_t          count,
+     const VkDrawIndexedIndirectCommand* draws) {
+@@ -2190,11 +2596,20 @@ namespace dxvk {
+     if (unlikely(m_distanceClear && m_state.om.renderTargets.color[0].view && m_distanceDepth))
+       beginDistance();
+     if (this->commitGraphicsState<Indexed, false>()) {
++      if constexpr (Indexed) {
++        if (unlikely(m_slice.active!=15 && m_slice.accepted && m_slice.plan &&
++            m_state.om.renderTargets.depth.view==m_slice.view && m_state.vp.viewportCount==1)) {
++          unsigned bit=nvr30::effectiveTile(m_state.vp.viewports[0],m_state.vp.scissorRects[0]);
++          if (bit && !(m_slice.active&bit)) { m_slice.skipped+=count; return; }
++        }
++
++      }
+       if (count == 1u) {
+         // Most common case, just emit a single draw
+         if constexpr (Indexed) {
+           m_cmd->cmdDrawIndexed(draws->indexCount, draws->instanceCount,
+             draws->firstIndex, draws->vertexOffset, draws->firstInstance);
++          if (unlikely(m_recordSeed)) m_recordSeed->executed=seedIdentity(*m_recordSeed);
+         } else {
+           m_cmd->cmdDraw(draws->vertexCount, draws->instanceCount,
+             draws->firstVertex, draws->firstInstance);
+@@ -2934,6 +3349,13 @@ namespace dxvk {
+       nvrTouchClear(imageView->image());
+     }
+     imageView->image()->nierInvalidate();
++    auto& a=m_slice;
++    if (unlikely(a.initialized && a.view==imageView && !a.witnessed &&
++        clearAspects==VK_IMAGE_ASPECT_DEPTH_BIT && clearValue.depthStencil.depth==1 &&
++        imageView->image()->nierVersion()==a.epoch+1)) {
++      a.witnessed=true;
++      a.expected=a.epoch+1;
++    }
+     for (auto& entry : m_deferredClears) {
+       if (entry.imageView->matchesView(imageView)) {
+         entry.imageView = imageView;
+@@ -6647,6 +7069,41 @@ namespace dxvk {
+           DxvkRenderPassOps&    ops) {
+     const DxvkFramebufferSize fbSize = framebufferInfo.size();
+
++    if (unlikely(bool(m_wind))) windPass(framebufferInfo,ops);
++    // A deferred clear can enter batchClear directly or via nvrConsumeClears.
++    // Inspect the final attachment op before acquireRenderTargets decides
++    // whether the previous contents can be discarded.
++    const auto& zView=framebufferInfo.getDepthTarget().view;
++    bool partial=false;
++    if (unlikely(m_slice.plan && zView==m_slice.view)) {
++      auto& a=m_slice;
++      auto image=zView->image();
++      if (!a.accepted && ops.depthOps.loadOpD==VK_ATTACHMENT_LOAD_OP_CLEAR &&
++          ops.depthOps.clearValue.depth==1 && !framebufferInfo.getColorTarget(0).view &&
++          framebufferInfo.isFullSize(zView) && !m_device->perfHints().preferRenderPassOps &&
++          (vk::getWritableAspectsForLayout(zView->info().layout)&VK_IMAGE_ASPECT_DEPTH_BIT)) {
++        if (a.active!=15 && (image->nierVersion()!=a.expected || image->handle()!=a.handle ||
++            image->queryLayout(zView->imageSubresources())==VK_IMAGE_LAYOUT_UNDEFINED)) {
++          atlasReject(image->handle()!=a.handle ? nvr30::Handle :
++            image->nierVersion()!=a.expected ? nvr30::Epoch : nvr30::Layout);
++          a.active=15;
++        }
++        a.accepted=true;
++        if (a.active!=15) {
++          a.clear=true;
++          a.c2+=!(a.active&4);
++          a.c3+=!(a.active&8);
++          ops.depthOps.loadOpD=VK_ATTACHMENT_LOAD_OP_LOAD;
++        }
++      } else if (a.accepted && ops.depthOps.loadOpD!=VK_ATTACHMENT_LOAD_OP_LOAD) {
++        // Never swallow an intervening explicit clear or discard.
++        a.known=false;
++        a.active=15;
++        atlasReject(nvr30::Fold);
++      }
++      partial=a.accepted && a.active!=15;
++    }
++    ++m_passEpoch;
+     acquireRenderTargets(framebufferInfo, ops);
+
+     m_state.om.attachmentMask.clear();
+@@ -6742,6 +7199,7 @@ namespace dxvk {
+       depthInfo.storeOp = (depthStencilWritable & VK_IMAGE_ASPECT_DEPTH_BIT)
+         ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_NONE;
+
++      if (partial) depthInfo.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+       if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+         depthInfo.clearValue.depthStencil.depth = ops.depthOps.clearValue.depth;
+         depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+@@ -6827,6 +7285,16 @@ namespace dxvk {
+       m_cmd->cmdBeginRendering(DxvkCmdBuffer::ExecBuffer, &renderingInfo);
+     }
+
++    if (partial && m_slice.clear) {
++      VkClearAttachment clear={};
++      clear.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
++      clear.clearValue.depthStencil.depth=1;
++      VkClearRect rects[4];
++      auto n=nvr30::rectangles(m_slice.active,rects);
++      m_cmd->cmdClearAttachments(DxvkCmdBuffer::ExecBuffer,1,&clear,n,rects);
++      m_slice.clear=false;
++    }
++
+     if (lateClearCount) {
+       VkClearRect clearRect = { };
+       clearRect.rect.extent.width   = fbSize.width;
+@@ -6872,4 +7340,5 @@ namespace dxvk {
+   void DxvkContext::renderPassUnbindFramebuffer() {
++    clearSeedFilter();
+     if (m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd)) {
+       m_flags.clr(DxvkContextFlag::GpRenderPassSecondaryCmd);
+       VkCommandBuffer cmdBuffer = m_cmd->endSecondaryCommandBuffer();
+@@ -8470,5 +8939,22 @@ namespace dxvk {
+   template<bool Indexed, bool Indirect, bool Resolve>
+   bool DxvkContext::commitGraphicsState() {
++    if (unlikely(m_seedWatching)) {
++      auto& ds=m_state.dyn.depthStencilState;
++      if (!ds.depthTest() || !ds.depthWrite() || ds.stencilTest() ||
++          ds.depthCompareOp()!=VK_COMPARE_OP_LESS_OR_EQUAL || m_state.gp.shaders.gs ||
++          m_state.gp.shaders.tes || m_state.gp.shaders.tcs) {
++        ++m_passEpoch;
++        m_seedWatching=false;
++      }
++    }
++    if (unlikely(m_wind && m_wind->book.pending)) {
++      auto& z=m_state.om.renderTargets.depth.view;
++      auto& ds=m_state.dyn.depthStencilState;
++      if (z && z->image()==m_wind->image) {
++        m_wind->book.access(z->image()->handle(),ds.depthWrite(),ds.depthTest(),ds.depthCompareOp());
++        if (!m_wind->book.pending || z->image()->handle()!=m_wind->book.depth) windReject(3,8192);
++      }
++    }
+     if (m_stencilOne && m_state.dyn.depthStencilState.stencilTest() && m_state.om.renderTargets.depth.view
+      && m_state.om.renderTargets.depth.view->image()==m_stencilOne->image())
+       finishStencil();
+@@ -10064,8 +10550,10 @@ namespace dxvk {
+     // A layout transition still needs DXVK's normal write tracking. Only
+     // discards / undefined layouts lose pixel data. Real resource accesses
+     // are tracked separately in acquireResources and renderPassBindFramebuffer.
+-    if (discard || srcLayout == VK_IMAGE_LAYOUT_UNDEFINED)
++    if (discard || srcLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
++      if (m_wind && m_wind->image==&image) windReject(3,65536);
+       image.nierInvalidate();
++    }
+     m_cmd->track<DxvkPagedResource>(&image, DxvkAccess::Write);
+   }
+
+@@ -10170,6 +10658,8 @@ namespace dxvk {
+           e.image->info().stages, e.image->info().access,
+           e.imageLayout, e.stages, e.access, e.discard, attachments);
+
++        if (m_wind && m_wind->image==e.image && !attachments && access>=DxvkAccess::Write)
++          windReject(3,131072);
+         m_cmd->track(e.image, access);
+       }
+     }
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index afc401d..f967905 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1,5 +1,6 @@
+ #define NIER_RESOLVE_LAB 1
+ #pragma once
++#include "nvr30.h"
+
+ #include <memory>
+ #include "dxvk_barrier.h"
+@@ -171,6 +172,7 @@ namespace dxvk {
+     void bindRenderTargets(
+             DxvkRenderTargets&&   targets,
+             VkImageAspectFlags    feedbackLoop) {
++      clearSeedFilter();
+       if (unlikely(m_linear.other)) {
+         for (const auto& attachment:targets.color)
+           if (attachment.view) twinTouch(attachment.view->image());
+@@ -787,6 +789,28 @@ namespace dxvk {
+      * \param [in] count Number of draws
+      * \param [in] draws Draw parameters
+      */
++    nvr30::Identity seedIdentity(const nvr30::Token& token) const;
++    void seedDraw(nvr30::Token* token,const VkDrawIndexedIndirectCommand& draw);
++    void setSeedFilter(std::unique_ptr<nvr30::SeedBatch> winners) {
++      m_seedFilter=std::move(winners);
++    }
++    void clearSeedFilter() { m_seedFilter.reset(); }
++    bool hasSeedFilter() const { return bool(m_seedFilter); }
++    size_t filterSeedBatch(VkDrawIndexedIndirectCommand* draws,size_t count) {
++      auto n=m_seedFilter->filter(draws,count,
++        [this](auto& t,auto& d){return seedDuplicate(t,d);});
++      if (!m_seedFilter->used) clearSeedFilter();
++      return n;
++    }
++    bool seedDuplicate(const nvr30::Token& token,const VkDrawIndexedIndirectCommand& draw);
++    void atlasBegin(const std::shared_ptr<nvr30::Packet>&,const Rc<DxvkImageView>&,
++      const nvr30::Light&,unsigned,bool,bool);
++    void atlasLog() const;
++    void atlasReject(unsigned reason);
++    void atlasConsumer(const std::shared_ptr<nvr30::Packet>&,VkDrawIndirectCommand,uint32_t);
++
++    void windDraw(const nvr30::WindKey&,unsigned role,Rc<DxvkShader> variant);
++    void windReject(unsigned role,uint64_t reason);
+     void drawLit(uint32_t count,const VkDrawIndexedIndirectCommand* draws,Rc<DxvkShader>&& shader) {
+       auto original=m_state.gp.shaders.fs;
+       bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(std::move(shader));
+@@ -1629,6 +1653,29 @@ namespace dxvk {
+     uint64_t m_reconstructions = 0;
+     DistancePass m_distance;
+     Rc<DxvkImage> m_distanceClear, m_distanceDepth;
++    struct WindState;
++    std::shared_ptr<WindState> m_wind;
++    void windPass(const DxvkFramebufferInfo&,const DxvkRenderPassOps&);
++    float m_sliceLimit=32;
++    struct ShadowCache {
++      std::shared_ptr<nvr30::Packet> plan;
++      Rc<DxvkImageView> view;
++      struct Slot : RcObject { Rc<DxvkBuffer> data; };
++      Rc<Slot> ring[6], staged;
++      unsigned cursor=0, imm=0;
++      bool logged=false;
++      bool witnessed=false, known=false;
++      nvr30::Planes paired={};
++      VkImage handle={};
++      uint64_t epoch=0, expected=0;
++      unsigned frame=0, active=15, issues=0;
++      bool initialized=false, clear=false, accepted=false;
++      uint64_t frames=0, skipped=0, c2=0, c3=0, patches=0, invalid=0, reject=0;
++    } m_slice;
++    uint64_t m_passEpoch=0, m_skippedSeeds=0, m_seedRejected=0;
++    bool m_seedWatching=false;
++    std::unique_ptr<nvr30::SeedBatch> m_seedFilter;
++    nvr30::Token* m_recordSeed=nullptr;
+     void beginDistance();
+     Rc<DxvkImageView> m_fxSource, m_fxOutput, m_fxBuffer;
+     uint32_t m_fxMode=0;
+diff --git a/src/dxvk/dxvk_cs.cpp b/src/dxvk/dxvk_cs.cpp
+index 5803780..acc9b98 100644
+--- a/src/dxvk/dxvk_cs.cpp
++++ b/src/dxvk/dxvk_cs.cpp
+@@ -30,6 +30,8 @@ namespace dxvk {
+         cmd = next;
+       }
+
++      // Original draw addresses are valid only in this single-use chunk.
++      ctx->clearSeedFilter();
+       m_head = nullptr;
+       m_next = &m_head;
+     } else {
+diff --git a/src/dxvk/nvr30.h b/src/dxvk/nvr30.h
+new file mode 100644
+index 0000000..904687c
+--- /dev/null
++++ b/src/dxvk/nvr30.h
+@@ -0,0 +1,246 @@
++#pragma once
++#include <vulkan/vulkan_core.h>
++#include <array>
++#include <cstdint>
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++
++namespace dxvk::nvr30 {
++  struct Slice {
++    VkBuffer buffer;
++    uint64_t offset, size, cookie=0, version=0;
++    bool operator==(const Slice& b) const { return buffer==b.buffer && offset==b.offset && size==b.size && cookie==b.cookie && version==b.version; }
++  };
++  struct Identity {
++    VkImage depth = {};
++    uint64_t epoch = 0;
++    Slice streams[4] = {};
++    VkViewport viewport = {};
++    VkRect2D scissor = {};
++    uint32_t mask = 0, cull = 0, face = 0, clip = 0;
++    bool same(const Identity& b) const {
++      return depth && depth==b.depth && epoch==b.epoch &&
++        std::equal(streams,streams+4,b.streams) &&
++        !std::memcmp(&viewport,&b.viewport,sizeof(viewport)) &&
++        !std::memcmp(&scissor,&b.scissor,sizeof(scissor)) &&
++        mask==b.mask && cull==b.cull && face==b.face && clip==b.clip;
++    }
++  };
++  struct Token {
++    VkDrawIndexedIndirectCommand draw = {};
++    Identity executed;
++    bool sameChunk=false;
++    uint32_t cameraSlot=0, objectSlot=0;
++    bool match(const Identity& actual,const VkDrawIndexedIndirectCommand& original) const {
++      return sameChunk && executed.same(actual) && !std::memcmp(&draw,&original,sizeof(draw));
++    }
++  };
++
++  inline unsigned schedule(unsigned mode,unsigned frame) {
++    if (mode==1) return frame&1 ? 11 : 7;
++    if (mode==2) return frame&1 ? 7 : frame&2 ? 3 : 11;
++    return 15;
++  }
++  inline unsigned tile(const VkViewport& v,const VkRect2D& sc) {
++    if (v.width!=1024 || v.height!=-1024 || v.minDepth!=0 || v.maxDepth!=1 ||
++        (v.x!=0 && v.x!=1024) || (v.y!=1024 && v.y!=2048) ||
++        sc.offset.x<v.x || sc.offset.y<v.y-1024 ||
++        int64_t(sc.offset.x)+sc.extent.width>v.x+1024 ||
++        int64_t(sc.offset.y)+sc.extent.height>v.y) return 0;
++    return 1u<<((v.x!=0)+2*(v.y==2048));
++  }
++  // The CS state holds the unclamped D3D scissor until dynamic state
++  // emission. Classify the effective rectangle on both threads.
++  inline unsigned effectiveTile(const VkViewport& v, VkRect2D sc) {
++    if ((v.x!=0 && v.x!=1024) || (v.y!=1024 && v.y!=2048)) return 0;
++    int x=int(v.x), y=int(v.y)-1024;
++    int left=std::max(x,sc.offset.x), top=std::max(y,sc.offset.y);
++    auto right=std::min<int64_t>(x+1024,int64_t(sc.offset.x)+sc.extent.width);
++    auto bottom=std::min<int64_t>(y+1024,int64_t(sc.offset.y)+sc.extent.height);
++    if (left>=right || top>=bottom) return 0;
++    return tile(v,{{left,top},{uint32_t(right-left),uint32_t(bottom-top)}});
++  }
++  template<class Rasterizer>
++  unsigned immediateTile(const Rasterizer& rs) {
++    if (rs.numViewports!=1 || !rs.state) return 0;
++    const auto& v=rs.viewports[0];
++    VkViewport vp={v.TopLeftX,v.TopLeftY+v.Height,v.Width,-v.Height,v.MinDepth,v.MaxDepth};
++    if (!rs.state->Desc().ScissorEnable)
++      return effectiveTile(vp,{{0,0},{2048,2048}});
++    if (rs.numScissors!=1) return 0;
++    const auto& r=rs.scissors[0];
++    if (r.right<=r.left || r.bottom<=r.top) return 0;
++    return effectiveTile(vp,{{r.left,r.top},
++      {uint32_t(r.right)-uint32_t(r.left),uint32_t(r.bottom)-uint32_t(r.top)}});
++  }
++  inline unsigned rectangles(unsigned mask,VkClearRect* out) {
++    unsigned n=0;
++    for (int k=0;k<4;k++) if (mask&(1<<k))
++      out[n++]={{{(k&1)*1024,(k>>1)*1024},{1024,1024}},0,1};
++    return n;
++  }
++  using Planes=std::array<float,92>;
++  inline void latch(Planes& dst,const Planes& src,unsigned k) {
++    std::memcpy(&dst[28+16*k],&src[28+16*k],64);
++    for (unsigned i:{0u,4u,8u}) std::memcpy(&dst[i+k],&src[i+k],4);
++  }
++  using Light=std::array<float,32>;
++  inline bool lightMatches(const float* a,const float* b) {
++    for (unsigned j=0;j<16;j++)
++      if (!(std::abs(a[j]-b[j])<=1e-5f)) return false;
++    return true;
++  }
++  inline bool projection(const float* a,const float* b,float limit) {
++    for (unsigned j=0;j<16;j++) {
++      if (!std::isfinite(a[j]) || !std::isfinite(b[j])) return false;
++      if (j>=12) {
++        if (a[j]!=b[j] || b[j]!=float(j==15)) return false;
++        continue;
++      }
++      // XY is in clip units. Z is independently fitted to caster depth.
++      float tolerance=(j==3 || j==7) ? limit/512.f :
++        j==11 ? 2e-4f : j>=8 ? 1e-7f : 1e-5f;
++      if (std::abs(a[j]-b[j])>tolerance) return false;
++    }
++    return true;
++  }
++  inline bool compatible(const Planes& old,const Planes& now,float limit=32) {
++    for (unsigned i=0;i<12;i++)
++      if (!std::isfinite(now[i]) || old[i]!=now[i]) return false;
++    if (!lightMatches(&old[12],&now[12])) return false;
++    for (unsigned k=28;k<92;k+=16)
++      if (!projection(&old[k],&now[k],limit)) return false;
++    return true;
++  }
++  enum SliceIssue : unsigned {
++    Cold=1, Gap=2, View=4, Handle=8, Epoch=16, Layout=32,
++    Camera=64, LightView=128, Ring=256, Consumer=512, Fold=1024, InvalidDraw=2048
++  };
++  enum ImmediateIssue : unsigned {
++    Tile=1, Target=2, Depth=4, Vertex=8, Pixel=16, SideEffects=32,
++    Snapshot=64, Order=128, Clear=256, Interrupted=512, Strip=1024,
++    Constants=2048, Source=4096, Program=8192, Ticket=16384
++  };
++  struct Packet {
++    // Owned by the immediate thread until the consumer is queued.
++    Planes current = {};
++    unsigned tiles=0;
++    unsigned imm=0;
++    bool valid=true, started=false;
++    void reject(unsigned reason) { imm|=reason; valid=false; }
++    void depthClear(float depth) {
++      if (tiles || depth!=1.f) reject(Clear);
++    }
++  };
++
++  // Variant bits 0..1 select light specialization. Surface and cube
++  // alternatives use the same subscript, and are mutually exclusive.
++  template<class Shader>
++  auto litShader(const Shader& ps,unsigned v) {
++    return v&4u ? ps.surface[v&3u] : v&8u ? ps.cube[v&3u] : ps.fast[v-1];
++  }
++
++  inline uint64_t windIssues(bool lit, unsigned variant, const VkDrawIndexedIndirectCommand& d,
++      bool gs,bool hs,bool ds,bool predicate,bool queries,bool missingDepth,
++      bool vsUav,bool psUav,bool wrongTopology,bool streamOutput) {
++    const bool flags[]={gs,hs,ds,predicate,queries,missingDepth,vsUav,psUav,wrongTopology,
++      d.vertexOffset!=0,d.firstInstance!=0,d.firstIndex!=0,variant>=12,!lit && variant,
++      streamOutput,d.indexCount!=8394,d.instanceCount!=89};
++    uint64_t bits=0;
++    for (unsigned i=0;i<sizeof(flags)/sizeof(bool);i++)
++      if (flags[i]) bits|=1ull<<(20+i);
++    return bits;
++  }
++
++  // The immediate context links each selected seed to its original
++  // address in the same single-use CS chunk. Compact before welding.
++  struct SeedBatch {
++    struct Entry { const VkDrawIndexedIndirectCommand* original; Token token; };
++    Entry items[36];
++    unsigned used=0;
++    uintptr_t minOriginalPtr=UINTPTR_MAX, maxOriginalPtr=0;
++    Entry& add(const VkDrawIndexedIndirectCommand* original) {
++      auto address=reinterpret_cast<uintptr_t>(original);
++      minOriginalPtr=std::min(minOriginalPtr,address);
++      maxOriginalPtr=std::max(maxOriginalPtr,address);
++      auto& entry=items[used++];
++      entry.original=original;
++      return entry;
++    }
++    bool overlaps(const VkDrawIndexedIndirectCommand* draws,size_t count) const {
++      return count && reinterpret_cast<uintptr_t>(draws)<=maxOriginalPtr &&
++        reinterpret_cast<uintptr_t>(draws+count-1)>=minOriginalPtr;
++    }
++    template<class Check>
++    size_t filter(VkDrawIndexedIndirectCommand* draws,size_t count,Check duplicate) {
++      if (!overlaps(draws,count)) return count;
++      size_t out=0;
++      for (size_t i=0;i<count;i++) {
++        bool skip=false;
++        for (unsigned j=0;j<used;j++) {
++          if (items[j].original!=draws+i) continue;
++          skip=duplicate(items[j].token,draws[i]);
++          items[j]=items[--used];
++          break;
++        }
++        if (!skip) {
++          if (out!=i) draws[out]=draws[i];
++          ++out;
++        }
++      }
++      return out;
++    }
++  };
++
++  struct WindKey {
++    VkDrawIndexedIndirectCommand draw={};
++    uint64_t cookies[6]={}, generation[3]={};
++    uint32_t slots[3]={}, stride=0;
++    uint8_t bytes[128+48+5696]={};
++    bool same(const WindKey& b) const {
++      return !std::memcmp(&draw,&b.draw,sizeof(draw)) && stride==b.stride &&
++        !std::memcmp(cookies,b.cookies,sizeof(cookies)) &&
++        !std::memcmp(generation,b.generation,sizeof(generation)) &&
++        !std::memcmp(bytes,b.bytes,sizeof(bytes));
++    }
++  };
++  template<typename Slot>
++  bool retired(Slot& slot) {
++    slot.incRef();
++    return slot.decRef()==1;
++  }
++  struct WindBook {
++    bool recording=false,pending=false,copied=false;
++    VkImage depth={};
++    void reset() { *this={}; }
++    void start(VkImage d) { depth=d; recording=true; }
++    void finish() { pending=recording; recording=false; }
++    void access(VkImage image,bool write,bool test,VkCompareOp op) {
++      if (depth && image==depth && write && (!test ||
++          (op!=VK_COMPARE_OP_LESS_OR_EQUAL && op!=VK_COMPARE_OP_EQUAL && op!=VK_COMPARE_OP_LESS))) reset();
++    }
++  };
++  template<typename Layout>
++  bool windLayout(const Layout& l,bool consumer) {
++    constexpr unsigned locations[]={0,4,5,1,2,3}, streams[]={0,0,1,0,0,0}, offsets[]={0,24,0,12,16,20};
++    constexpr VkFormat formats[]={VK_FORMAT_R32G32B32_SFLOAT,VK_FORMAT_R8G8B8A8_UNORM,
++      VK_FORMAT_R16G16B16A16_SFLOAT,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R16G16_SFLOAT,VK_FORMAT_R16G16_SFLOAT};
++    unsigned n=l.GetAttributeCount(),used=0,bindings=0;
++    for (unsigned j=0;j<n;j++) {
++      auto a=l.GetInput(j).attribute();
++      for (unsigned k=0;k<(consumer?6u:3u);k++) {
++        if (a.location!=(consumer?locations[k]:k)) continue;
++        if (a.binding!=streams[k] || a.offset!=offsets[k] || a.format!=formats[k] || (used&(1u<<k))) return false;
++        used|=1u<<k;
++      }
++    }
++    for (unsigned j=0;j<l.GetBindingCount();j++) {
++      auto b=l.GetInput(n+j).binding();
++      if (b.binding>=2) continue;
++      if (b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX || (bindings&(1u<<b.binding))) return false;
++      bindings|=1u<<b.binding;
++    }
++    return bindings==3 && used==(consumer?63u:7u);
++  }
++}
+diff --git a/src/dxvk/nvr_join.h b/src/dxvk/nvr_join.h
+new file mode 100644
+index 0000000..13f35bc
+--- /dev/null
++++ b/src/dxvk/nvr_join.h
+@@ -0,0 +1,50 @@
++#pragma once
++#include <vulkan/vulkan_core.h>
++
++namespace dxvk::nvr30 {
++  // Accept only observed, non-transfer producer scopes. An image is
++  // admitted separately by the context, which knows allocation ownership.
++  inline bool release(const VkMemoryBarrier2& m) {
++    if (m.sType != VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 || m.pNext) return false;
++    if (m.srcStageMask==0x400 && m.srcAccessMask==0x100)
++      return m.dstStageMask==0x1cf8 && m.dstAccessMask==0x19a0;
++    if (m.srcStageMask==0x480 && m.srcAccessMask==0x100)
++      return m.dstStageMask==0x1ff8 && m.dstAccessMask==0x1fa0;
++    if (m.dstStageMask!=0x1001ff8) return false;
++    return ((m.srcStageMask==0x484 || m.srcStageMask==0x48c) &&
++            m.srcAccessMask==0x100 && m.dstAccessMask==0x19a0) ||
++           ((m.srcStageMask==0x78c || m.srcStageMask==0x70c) && m.srcAccessMask==0x500 && m.dstAccessMask==0x1fa0);
++  }
++
++  inline bool transition(const VkImageMemoryBarrier2& b, bool restore) {
++    const auto& r=b.subresourceRange;
++    if (b.sType!=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 || b.pNext || !b.image ||
++        b.srcQueueFamilyIndex!=VK_QUEUE_FAMILY_IGNORED || b.dstQueueFamilyIndex!=VK_QUEUE_FAMILY_IGNORED ||
++        r.aspectMask!=VK_IMAGE_ASPECT_COLOR_BIT || r.baseMipLevel || r.baseArrayLayer ||
++        r.levelCount!=1 || r.layerCount!=1 || b.srcStageMask!=0x1cf8 || b.srcAccessMask!=0x19a0)
++      return false;
++    if (restore)
++      return b.oldLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
++             b.newLayout==VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
++             b.dstStageMask==0x400 && (b.dstAccessMask==0x180 || b.dstAccessMask==0x100);
++    return b.oldLayout==VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
++           b.newLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
++           b.dstStageMask==0x1cf8 && b.dstAccessMask==0x19a0;
++  }
++
++  struct Release {
++    VkImageMemoryBarrier2 first = {};
++    bool append(const VkMemoryBarrier2& m, VkImageMemoryBarrier2& b) const {
++      if (!release(m) || (first.image && first.image==b.image) ||
++          !(transition(b,true) || (!first.image && transition(b,false)))) return false;
++      // Preserve the global memory dependency verbatim. Each transition
++      // directly depends on all earlier producers and readers. There is
++      // no ordering edge between layouts of disjoint private allocations.
++      b.srcStageMask |= m.srcStageMask | first.srcStageMask;
++      b.srcAccessMask |= m.srcAccessMask | first.srcAccessMask;
++      b.dstStageMask |= m.dstStageMask;
++      b.dstAccessMask |= m.dstAccessMask;
++      return true;
++    }
++  };
++}
+diff --git a/src/dxvk/nvr_wind.h b/src/dxvk/nvr_wind.h
+new file mode 100644
+index 0000000..33fe74a
+--- /dev/null
++++ b/src/dxvk/nvr_wind.h
+@@ -0,0 +1,115 @@
++#pragma once
++#include "nvr_wind_spv.h"
++
++namespace dxvk {
++  // A command list retains the slot through fence retirement, including
++  // command lists split between reset, query, copy and indirect draw.
++  struct WindSlot : RcObject {
++    Rc<vk::DeviceFn> vk;
++    Rc<DxvkBuffer> data;
++    VkQueryPool query={};
++    VkDescriptorSetLayout setLayout={};
++    VkDescriptorPool pool={};
++    VkDescriptorSet set={};
++    VkPipelineLayout layout={};
++    VkPipeline pipeline={};
++    VkShaderModule shader={};
++
++    ~WindSlot() {
++      if (!vk) return;
++      auto d=vk->device();
++      vk->vkDestroyPipeline(d,pipeline,nullptr);
++      vk->vkDestroyShaderModule(d,shader,nullptr);
++      vk->vkDestroyPipelineLayout(d,layout,nullptr);
++      vk->vkDestroyDescriptorPool(d,pool,nullptr);
++      vk->vkDestroyDescriptorSetLayout(d,setLayout,nullptr);
++      vk->vkDestroyQueryPool(d,query,nullptr);
++    }
++
++    bool init(DxvkDevice* device) {
++      vk=device->vkd();
++      auto d=vk->device();
++      VkQueryPoolCreateInfo q={VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
++      q.queryType=VK_QUERY_TYPE_OCCLUSION;
++      q.queryCount=1;
++      if (vk->vkCreateQueryPool(d,&q,nullptr,&query)) return false;
++      DxvkBufferCreateInfo b={};
++      b.size=32;
++      b.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++      b.stages=VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
++      b.access=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
++      b.debugName="NVR wind arguments";
++      data=device->createBuffer(b,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++      data->enableStableAddress();
++      VkDescriptorSetLayoutBinding binding={0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
++      VkDescriptorSetLayoutCreateInfo sl={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
++      sl.bindingCount=1;
++      sl.pBindings=&binding;
++      if (vk->vkCreateDescriptorSetLayout(d,&sl,nullptr,&setLayout)) return false;
++      VkDescriptorPoolSize size={VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1};
++      VkDescriptorPoolCreateInfo dp={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
++      dp.maxSets=dp.poolSizeCount=1;
++      dp.pPoolSizes=&size;
++      if (vk->vkCreateDescriptorPool(d,&dp,nullptr,&pool)) return false;
++      VkDescriptorSetAllocateInfo alloc={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
++      alloc.descriptorPool=pool;
++      alloc.descriptorSetCount=1;
++      alloc.pSetLayouts=&setLayout;
++      if (vk->vkAllocateDescriptorSets(d,&alloc,&set)) return false;
++      auto slice=data->getSliceInfo();
++      VkDescriptorBufferInfo buf={slice.buffer,slice.offset,32};
++      VkWriteDescriptorSet w={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
++      w.dstSet=set;
++      w.descriptorCount=1;
++      w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++      w.pBufferInfo=&buf;
++      vk->vkUpdateDescriptorSets(d,1,&w,0,nullptr);
++      VkPushConstantRange pc={VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(VkDrawIndexedIndirectCommand)};
++      VkPipelineLayoutCreateInfo pl={VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
++      pl.setLayoutCount=pl.pushConstantRangeCount=1;
++      pl.pSetLayouts=&setLayout;
++      pl.pPushConstantRanges=&pc;
++      if (vk->vkCreatePipelineLayout(d,&pl,nullptr,&layout)) return false;
++      VkShaderModuleCreateInfo sm={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
++      sm.codeSize=sizeof(nvrWindCode);
++      sm.pCode=nvrWindCode;
++      if (vk->vkCreateShaderModule(d,&sm,nullptr,&shader)) return false;
++      VkComputePipelineCreateInfo cp={VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
++      cp.layout=layout;
++      cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++      cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
++      cp.stage.module=shader;
++      cp.stage.pName="main";
++      return !vk->vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline);
++    }
++
++    void convert(DxvkCommandList* cmd,const VkDrawIndexedIndirectCommand& draw) {
++      const auto exec=DxvkCmdBuffer::ExecBuffer;
++      auto s=data->getSliceInfo();
++      cmd->cmdCopyQueryPoolResults(exec,query,0,1,s.buffer,s.offset,8,
++        VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT);
++      VkBufferMemoryBarrier2 b={VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
++      b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
++      b.buffer=s.buffer;
++      b.offset=s.offset;
++      b.size=32;
++      b.srcStageMask=VK_PIPELINE_STAGE_2_TRANSFER_BIT;
++      b.srcAccessMask=VK_ACCESS_2_TRANSFER_WRITE_BIT;
++      b.dstStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
++      b.dstAccessMask=VK_ACCESS_2_SHADER_READ_BIT|VK_ACCESS_2_SHADER_WRITE_BIT;
++      VkDependencyInfo dep={VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
++      dep.bufferMemoryBarrierCount=1;
++      dep.pBufferMemoryBarriers=&b;
++      cmd->cmdPipelineBarrier(exec,&dep);
++      cmd->cmdBindPipeline(exec,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
++      cmd->cmdBindDescriptorSets(exec,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set);
++      cmd->cmdPushConstants(exec,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(draw),&draw);
++      cmd->cmdDispatch(exec,1,1,1);
++      b.srcStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
++      b.srcAccessMask=VK_ACCESS_2_SHADER_WRITE_BIT;
++      b.dstStageMask=VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
++      b.dstAccessMask=VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
++      cmd->cmdPipelineBarrier(exec,&dep);
++    }
++  };
++}

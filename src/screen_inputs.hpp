@@ -110,6 +110,9 @@ public:
         return v && v->cascade && v->format==format;
     }
     void invalidate(VkDescriptorSet set){sets.erase(set);}
+    template<class F> void retain(F keep){
+        std::erase_if(sets,[&](auto& e){return !keep(e.first);});
+    }
     void clearSets(){sets.clear();}
     void writeSource(const VkWriteDescriptorSet& w){
         if(!w.dstSet || w.dstBinding>(postMode&1?3u:1u))return;

@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Keep the original post shader fixtures byte-exact. ao_v3 tests all modes separately.
+export NIER_AO_V3=0 NIER_AO_TAPS=0
 python3 -B tests/test_route.py
 python3 -B tests/test_analysis.py
 python3 -B tests/test_menu.py
@@ -67,6 +69,7 @@ done
 for binary in "$temp"/*.spv; do
     cmp "$binary" "build/${binary##*/}"
 done
+diff -r "$temp/v3" build/v3
 cmp "$temp/shaders.hpp" build/shaders.hpp
 cmp "$temp/contour_fast.hpp" build/contour_fast.hpp
 cmp "$temp/contour_words.hpp" build/contour_words.hpp
@@ -86,3 +89,16 @@ printf '%s\n' '#!/bin/bash' 'test "$SteamAppId" = 524220 && test -z "${VK_INSTAN
 chmod +x "$temp/NieRAutomata.exe"
 env -u VK_INSTANCE_LAYERS SteamAppId=524220 ./run.sh "$temp/NieRAutomata.exe"
 echo "PASS fresh shaders, launch options and unsupported launch guards"
+echo "Testing ao_v3 and ao_taps"
+"${CXX:-g++}" "${flags[@]}" tests/ao_v3.cpp -o "$temp/ao_v3" -l:libcrypto.so.3 -pthread
+"$temp/ao_v3" "${NVR_TEST_POST:-}" "$temp"
+for target in vulkan1.2 vulkan1.3; do
+    for binary in "$temp"/{v3/,}*.spv; do
+        spirv-val --target-env "$target" --scalar-block-layout "$binary"
+    done
+    echo "PASS authored shaders and available AO tap rewrites $target"
+done
+if [[ -n ${NVR_TEST_DXVK:-} ]]; then
+    python3 -B tests/release_join.py "$NVR_TEST_DXVK"
+    python3 -B tests/bridge30.py "$NVR_TEST_DXVK"
+fi

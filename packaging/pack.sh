@@ -2,9 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 release=$(realpath -e "${1:?pass directory with clean bin/, check-gpu and licenses/}")
-stage=$(mktemp -d ../.nvr-pack.XXXXXXXX)
+output=$(realpath -m "${2:-..}")
+mkdir -p -- "$output"
+stage=$(mktemp -d "$output/.nvr-pack.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-p="$stage/nier-vulkan-2.9"
+p="$stage/nier-vulkan-3.0"
 mkdir -p "$p"/{packaging,bridge/{src,bin,licenses}}
 cp packaging/{run.sh,install.sh,README.md,NOTICES.md} "$p/"
 cp packaging/check-gpu.cpp "$release/check-gpu" "$p/packaging/"
@@ -17,9 +19,10 @@ cp "$release"/bin/{screen.bin,d3d11.dll,dxgi.dll} "$p/bridge/bin/"
 (cd "$p"; find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >../manifest; mv ../manifest SHA256SUMS)
 python3 -B - "$p" <<'PY'
 from pathlib import Path
-import sys,zipfile
+import os,sys,time,zipfile
 p=Path(sys.argv[1])
-name="NieR-Vulkan-2.9-Proton.zip"
+name="NieR-Vulkan-3.0-Proton.zip"
+epoch=os.environ.get("SOURCE_DATE_EPOCH")
 paths=('/home/','/run/','/tmp/','na-render',str(Path.home()))
 forbidden=[path.encode(codec) for path in paths for codec in ('utf-8','utf-16le')]
 with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
@@ -28,7 +31,10 @@ with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compress
         data=f.read_bytes()
         if f.is_symlink() or f.suffix.lower() in {'.exe','.dat','.cpk','.rdc','.ini'} or f.name.lower()=='dinput8.dll' or any(b in data for b in forbidden):
             raise ValueError(f)
-        z.write(f,f.relative_to(p.parent))
-(p.parent/name).replace(Path.cwd().parent/name)
+        info=zipfile.ZipInfo.from_file(f,f.relative_to(p.parent))
+        if epoch is not None:
+            info.date_time=time.gmtime(max(315532800,int(epoch)))[:6]
+        z.writestr(info,data,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+(p.parent/name).replace(p.parent.parent/name)
 PY
-(cd ..;sha256sum NieR-Vulkan-2.9-Proton.zip >NieR-Vulkan-2.9-SHA256SUMS)
+(cd "$output";sha256sum NieR-Vulkan-3.0-Proton.zip >NieR-Vulkan-3.0-SHA256SUMS)

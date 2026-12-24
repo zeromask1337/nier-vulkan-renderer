@@ -229,8 +229,8 @@ namespace dxvk::nier {
     uint32_t size = 0;
 
     // Stable top 12. Never reserve space against a primary draw.
-    void add(double distance, Draw&& draw) {
-      if (!(distance >= 36. && distance < 48.)) return;
+    Draw* add(double distance, Draw&& draw) {
+      if (!(distance >= 36. && distance < 48.)) return nullptr;
       unsigned i = size;
       while (i && items[i-1].distance > distance) {
         if (i < items.size()) items[i] = std::move(items[i-1]);
@@ -239,7 +239,9 @@ namespace dxvk::nier {
       if (i < items.size()) {
         items[i] = {distance, std::move(draw)};
         size += size < items.size();
+        return &items[i].draw;
       }
+      return nullptr;
     }
 
     template<class Emit>

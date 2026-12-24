@@ -1,0 +1,20 @@
+#version 450
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) buffer Data {
+  uvec2 count;
+  uint indexCount, instanceCount, firstIndex;
+  int vertexOffset;
+  uint firstInstance;
+} outputData;
+layout(push_constant) uniform Arguments {
+  uint indexCount, instanceCount, firstIndex;
+  int vertexOffset;
+  uint firstInstance;
+} draw;
+void main() {
+  outputData.indexCount = draw.indexCount;
+  outputData.instanceCount = (outputData.count.x | outputData.count.y) != 0 ? draw.instanceCount : 0;
+  outputData.firstIndex = draw.firstIndex;
+  outputData.vertexOffset = draw.vertexOffset;
+  outputData.firstInstance = draw.firstInstance;
+}
