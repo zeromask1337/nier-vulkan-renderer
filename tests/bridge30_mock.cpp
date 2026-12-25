@@ -46,11 +46,13 @@ struct DxvkImageView : RcObject {
 struct FB {
   Rc<DxvkImageView> view;
   FB& getDepthTarget(){return *this;}
-  FB getColorTarget(int){return {};}
+  Rc<DxvkImageView> color;
+  FB getColorTarget(int){return {color};}
   bool isFullSize(const Rc<DxvkImageView>&){return true;}
 };
 struct Ops {
   struct {VkAttachmentLoadOp loadOpD; VkClearDepthStencilValue clearValue;} depthOps;
+  struct {VkAttachmentLoadOp loadOp; VkClearColorValue clearValue;} colorOps[1];
 };
 struct Device {
   unsigned creates=0;
@@ -64,6 +66,7 @@ struct Device {
 };
 struct Context {
 #include "shadow.inc"
+  static constexpr unsigned MaxNumRenderTargets=8;
   Device device;
   Device* m_device=&device;
   unsigned m_nierFrame=1,m_foldClears=2,m_nvrLayout=63;
@@ -84,14 +87,19 @@ struct Context {
   }
   Context* m_cmd=this;
   struct {
-    struct {struct {FB depth;} renderTargets;} om;
+    struct {struct {FB depth,color[8];} renderTargets;} om;
     struct {unsigned viewportCount=1; VkViewport viewports[1]; VkRect2D scissorRects[1];} vp;
   } m_state;
   Rc<ShadowCache::Slot> held[6];
   unsigned writes=0,clears=0,draws=0;
   void track(Rc<ShadowCache::Slot> s){held[writes++%6]=s;}
-  void cmdClearAttachments(DxvkCmdBuffer,int,const VkClearAttachment* a,unsigned n,VkClearRect* r){
+  void cmdClearAttachments(DxvkCmdBuffer,int count,const VkClearAttachment* a,unsigned n,VkClearRect* r){
     assert(a->aspectMask==VK_IMAGE_ASPECT_DEPTH_BIT && a->clearValue.depthStencil.depth==1);
+    assert(count==(m_slice.color?2:1));
+    if(count==2) {
+      assert(a[1].aspectMask==VK_IMAGE_ASPECT_COLOR_BIT && a[1].colorAttachment==0);
+      assert(a[1].clearValue.color.float32[0]==0.875f);
+    }
     unsigned mask=0;
     for(unsigned j=0;j<n;j++) {
       auto& p=r[j].rect;
@@ -102,12 +110,20 @@ struct Context {
   }
   void deferClear(Rc<DxvkImageView> imageView) {
     VkClearValue clearValue={};clearValue.depthStencil.depth=1;
-    unsigned clearAspects=VK_IMAGE_ASPECT_DEPTH_BIT;
+    unsigned clearAspects=imageView->info().format==VK_FORMAT_R32_SFLOAT?
+      VK_IMAGE_ASPECT_COLOR_BIT:VK_IMAGE_ASPECT_DEPTH_BIT;
 #include "witness.inc"
   }
+  bool missingClear=false;
   void pass(FB framebufferInfo,bool split,unsigned mask) {
     Ops ops={{split?VK_ATTACHMENT_LOAD_OP_LOAD:VK_ATTACHMENT_LOAD_OP_CLEAR,{1,0}}};
+    ops.colorOps[0].loadOp=split || missingClear?VK_ATTACHMENT_LOAD_OP_LOAD:VK_ATTACHMENT_LOAD_OP_CLEAR;
+    ops.colorOps[0].clearValue.float32[0]=0.875f;
 #include "fold.inc"
+    if(framebufferInfo.color) {
+      assert(ops.colorOps[0].loadOp==((split || partial || missingClear)?VK_ATTACHMENT_LOAD_OP_LOAD:VK_ATTACHMENT_LOAD_OP_CLEAR));
+      framebufferInfo.color->image()->nierInvalidate();
+    }
     assert(partial==(mask!=15));
     assert(ops.depthOps.loadOpD==((split || partial)?VK_ATTACHMENT_LOAD_OP_LOAD:VK_ATTACHMENT_LOAD_OP_CLEAR));
     if(ops.depthOps.loadOpD==VK_ATTACHMENT_LOAD_OP_CLEAR)framebufferInfo.view->image()->nierInvalidate();
@@ -230,6 +246,8 @@ struct Immediate {
   std::shared_ptr<nvr30::Packet> m_plan;
   Rc<DxvkImageView> m_planDepth=new DxvkImageView;
   unsigned m_sliceMode=0;
+  bool m_atlasPair=false,m_haveR10=false;
+  nvr30::Planes m_r10={};
   Context c;
   void clear(float Depth){
     auto dsv=&depth;
@@ -243,6 +261,7 @@ struct Immediate {
   }
   void screen(){
     VkDrawIndirectCommand draw={4,1,0,0};
+#include "volume.inc"
 #include "screen.inc"
   }
   void frame(unsigned frame,unsigned mode,bool after,const nvr30::Light& b5,const nvr30::Planes& b10){
@@ -359,6 +378,7 @@ static void combined(const char* path){
   printf("PASS %s b5/b10, extracted immediate + CS modes 1/2, disabled stale and intersecting scissors, both clear orders, triple passes, combined seed/wind/join helpers\n",path?"recorded":"synthetic");
 }
 
+#ifndef TEST_PAIRED
 int main(int argc,char** argv){
   combined(argc>1?argv[1]:nullptr);
   WindSlot slot;
@@ -430,3 +450,4 @@ int main(int argc,char** argv){
   }
   puts("PASS 768 frames modes 1/2, R02 witness, R09 before b10, 512 continuations, 13056 bindings, restore, 6 UBOs, busy fallback, cuts and 15 faults, wind convert");
 }
+#endif

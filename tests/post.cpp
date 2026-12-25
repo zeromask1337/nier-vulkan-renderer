@@ -446,5 +446,17 @@ int main(int argc,char** argv){
         if(i)aoGuards(i);
         std::printf("PASS %s pipeline, descriptor, push, lifetime and draw guards\n",postNames[i]);
     }
+    for(auto mode:{"","0","1","01"}){
+        if(*mode)setenv("NIER_FSR_OPTS",mode,1);else unsetenv("NIER_FSR_OPTS");
+        for(unsigned pass:{1u,2u,3u}){
+            Fixture f(pass);
+            f.rendering.depthAttachmentFormat=f.rendering.stencilAttachmentFormat=VK_FORMAT_D24_UNORM_S8_UINT;
+            auto got=f.v->motion->identify(f.p);
+            assert(got==((!*mode || !strcmp(mode,"1")) && pass==3?ScreenPass::upsample:ScreenPass::none));
+            f.ms.rasterizationSamples=VK_SAMPLE_COUNT_8_BIT;
+            assert(f.v->motion->identify(f.p)==ScreenPass::none);
+        }
+    }
+    unsetenv("NIER_FSR_OPTS");
     if(argc==3)fastPaths(argv[2]);
 }

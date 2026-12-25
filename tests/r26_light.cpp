@@ -163,7 +163,8 @@ static void roots(){
 }
 int main(int argc,char** argv){
     roots();
-    assert(argc==4);
+    assert(argc==4 || argc==5);
+    const bool zones=argc==5;
     fs::path spv=argv[1],out=argv[2],data=argv[3];
     mt19937 rng(299);
     auto randf=[&](){return float(rng()>>8)/16777216;};
@@ -172,10 +173,11 @@ int main(int argc,char** argv){
     ifstream p(data/"10170-4-9-0.dat",ios::binary);
     for(auto& r:point)assert(p.read((char*)r.data(),48));
     assert(ifstream(data/"10170-4-9-1.dat",ios::binary).read((char*)spot.data(),240));
-    for(bool direct:{false,true})for(unsigned rank=1;rank<=10;++rank){
+    for(bool direct:{false,true})for(unsigned rank=1;rank<=(zones?5u:10u);++rank){
         string name=string("R26_")+(rank<10?"0":"")+to_string(rank)+"_BP";
-        auto src=load((direct?out.parent_path()/"direct-input":spv)/(name+".spv"));
-        if(direct)name+="-direct";
+        if(zones)name="zone"+to_string(rank)+(direct?"-one":"");
+        auto src=load((zones?out:direct?out.parent_path()/"direct-input":spv)/(name+".spv"));
+        if(direct && !zones)name+="-direct";
         W block=0;
         unsigned which=0;
         for(size_t i=5;i<src.size();i+=src[i]>>16){
@@ -183,7 +185,8 @@ int main(int argc,char** argv){
             if(op==OpLabel)block=src[i+1];
             if(op!=OpLoopMerge)continue;
             bool cone=which++;
-            if(cone?(rank<=3 || rank==5):rank==9)continue;
+            constexpr unsigned excluded[]={0,2,1,0,0,3};
+            if(zones ? bool(excluded[rank] & (cone?2u:1u)) : (cone?(rank<=3 || rank==5):rank==9))continue;
             Loop base(src,block);
             vector<Loop> variants;
             for(unsigned bits:{2u,4u,6u})

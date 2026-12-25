@@ -1,0 +1,294 @@
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index b623d9b..ede0f22 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -44,2 +44,5 @@ namespace dxvk {
+         m_seedExt = env::getEnvVar("NIER_SEED_EXT") != "0";
++        auto ext=nvr30::sliceExtension(env::getEnvVar("NIER_SHADOW_SLICE_EXT"));
++        m_atlasTrace=ext!=0;
++        m_atlasPair=ext==1 && m_sliceMode==2;
+         m_lighting=7;
+@@ -3896,3 +3899,5 @@ namespace dxvk {
+     // Batch consecutive draws if there are no state changes
+-    if (!m_plan && m_csDataType == D3D11CmdType::Draw) {
++    const bool volume=m_atlasPair && m_haveR10 && draw.vertexCount==4 && m_state.ps &&
++      m_state.ps->GetCommonShader()->GetName()=="fs.8602741fa1478df28ee6b402a5033071";
++    if (!m_plan && !volume && m_csDataType == D3D11CmdType::Draw) {
+       auto* drawInfo = m_csChunk->pushData(m_csData, 1u);
+@@ -3930,2 +3935,12 @@ namespace dxvk {
+     };
++    // Volume reads an R16 reduction of the D32 atlas, using the same
++    // four b10 projectors. Check the original bytes before reusing R10.
++    if (unlikely(volume)) {
++      const auto& b=m_state.cbv[D3D11ShaderType::ePixel].buffers[10];
++      auto src=b.buffer && !b.constantOffset && b.constantBound==23 && b.buffer->Desc()->ByteWidth==368
++        ? b.buffer->readScene(m_depth.frame,368) : nullptr;
++      bool same=src && !std::memcmp(m_r10.data(),src,368);
++      EmitCs([draw,same,screen=displayStrip()](DxvkContext* ctx) { ctx->atlasFog(draw,same,screen); });
++      return;
++    }
+     if (unlikely(bool(m_plan)) && !m_atlas && draw.vertexCount==4) {
+@@ -3948,2 +3963,3 @@ namespace dxvk {
+         std::memcpy(plan->current.data(),src,368);
++        if (m_atlasPair) { m_r10=plan->current; m_haveR10=true; }
+         auto slot=D3D11ShaderResourceMapping::computeCbvBinding(D3D11ShaderType::ePixel,10);
+@@ -5416,2 +5432,6 @@ namespace dxvk {
+     if (pResource && m_shadow.pending && pResource->GetViewInfo().pResource == m_shadowTarget) {
++      if (m_atlasTrace && (++m_atlasSrv<=4 || !(m_atlasSrv%600)))
++        Logger::info(str::format("atlasFirstSrv=",m_atlasSrv," frame=",m_depth.frame,
++          " stage=",uint32_t(ShaderStage)," slot=",Slot," ps=",
++          m_state.ps ? m_state.ps->GetCommonShader()->GetName() : "none"));
+       m_shadow.retire();
+diff --git a/src/d3d11/d3d11_context.h b/src/d3d11/d3d11_context.h
+index f76b8a9..cd7fd90 100644
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -824,1 +824,5 @@ namespace dxvk {
++    bool m_atlasTrace=false, m_atlasPair=false;
++    uint64_t m_atlasSrv=0;
++    nvr30::Planes m_r10={};
++    bool m_haveR10=false;
+     struct Atlas {
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 45fa68b..0066b62 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -935,2 +935,8 @@ namespace dxvk {
+       m_planDepth=nullptr;
++      m_haveR10=false;
++      if (m_atlasTrace && !(d.frame%600))
++        Logger::info(str::format("atlasTickets=",m_shadow.candidates," srv=",m_atlasSrv,
++          " sync=",m_shadow.sync," retire=",m_shadow.observed," overwrite=",m_shadow.overwritten,
++          " copyBinds=",m_shadow.stats->needed.load()," timeoutBinds=",m_shadow.stats->timedOut.load(),
++          " dropBinds=",m_shadow.stats->skipped.load()));
+       if (d.frame-m_shadow.start>1u) m_shadow.retire();
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 69b88b0..43b5003 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -71,2 +71,3 @@ namespace dxvk {
+                 m_sliceLimit=std::min(32, std::atoi(bound.c_str()));
++              m_slice.ext=nvr30::sliceExtension(env::getEnvVar("NIER_SHADOW_SLICE_EXT"));
+               m_foldClears = nier_graph::mode(env::getEnvVar("NIER_FOLD_CLEARS"));
+@@ -262,2 +263,3 @@ namespace dxvk {
+         Logger::info(str::format("seedOnceSkipped=",m_skippedSeeds," seedOnceRejectMask=",m_seedRejected));
++      m_slice.fog=nullptr;
+       if (m_slice.plan) {
+@@ -1751,2 +1753,15 @@ namespace dxvk {
+       " shadowSliceImmMask=",a.imm));
++    if (a.ext) {
++      const auto& n=a.why.count;
++      Logger::info(str::format("sliceExt=",a.ext," retained=",a.retained," paired=",a.pairedPlans,
++        " fogPatches=",a.fogPatches," cold=",n[0]," gap=",n[1]," view=",n[2]," handle=",n[3],
++        " epoch=",n[4]," layout=",n[5]," camera=",n[6]," light=",n[7]," ring=",n[8],
++        " consumer=",n[9]," fold=",n[10]," invalidDraw=",n[11]," retainedReject=",n[12],
++        " c0=",n[13]," c1=",n[14]," c2=",n[15]," c3=",n[16]," parameters=",n[17],
++        " colorState=",n[18]," fogMismatch=",n[19]));
++      const auto& f=a.why.first;
++      Logger::info(str::format("sliceFirstColdGapViewHandleEpochLayoutCameraLightRingConsumerFoldDrawRetainedC0C1C2C3ParamsColorFog=",
++        f[0],",",f[1],",",f[2],",",f[3],",",f[4],",",f[5],",",f[6],",",f[7],",",f[8],",",f[9],",",
++        f[10],",",f[11],",",f[12],",",f[13],",",f[14],",",f[15],",",f[16],",",f[17],",",f[18],",",f[19]));
++    }
+   }
+@@ -1756,2 +1771,3 @@ namespace dxvk {
+     if (!reason) return;
++    if (a.ext) a.why.add(reason,a.issues);
+     if (!a.issues) ++a.invalid;
+@@ -1769,2 +1785,4 @@ namespace dxvk {
+     if (a.plan==plan) return;
++    if (a.ext && a.plan) atlasReject(nvr30::Consumer);
++    a.fog=nullptr;
+     a.plan=plan;
+@@ -1774,4 +1792,18 @@ namespace dxvk {
+     a.issues=0;
+-    a.known=known && dropped;
+-    if (!dropped) a.imm|=nvr30::Ticket;
++    const auto& rt=m_state.om.renderTargets;
++    Rc<DxvkImageView> color;
++    if (!dropped && a.ext) ++a.retained;
++    if (!dropped && a.ext==1 && mode==2 && rt.depth.view==view && rt.color[0].view) {
++      auto c=rt.color[0].view;
++      auto im=c->image();
++      const auto& ci=im->info();
++      bool single=true;
++      for (unsigned j=1;j<MaxNumRenderTargets;j++) single&=!rt.color[j].view;
++      if (single && ci.format==VK_FORMAT_R32_SFLOAT && c->info().format==ci.format &&
++          ci.sampleCount==1 && ci.extent.width==2048 && ci.extent.height==2048 &&
++          nvrTarget(*im) && im->queryLayout(c->imageSubresources())!=VK_IMAGE_LAYOUT_UNDEFINED)
++        color=c;
++    }
++    a.known=known && (dropped || color);
++    if (!dropped && !color) a.imm|=nvr30::Ticket;
+     auto image=view->image();
+@@ -1784,2 +1816,4 @@ namespace dxvk {
+       if (a.view!=view) reason|=nvr30::View;
++      if (color!=a.color || (color && (color->image()->handle()!=a.colorHandle ||
++          color->image()->nierVersion()!=a.colorExpected))) reason|=nvr30::ColorState;
+       if (a.handle!=image->handle()) reason|=nvr30::Handle;
+@@ -1787,6 +1821,9 @@ namespace dxvk {
+       if (!nvr30::lightMatches(&a.paired[12],&light[16])) reason|=nvr30::LightView;
+-      if (!nvr30::projection(&a.paired[28],light.data(),m_sliceLimit)) reason|=nvr30::Camera;
++      if (!nvr30::projection(&a.paired[28],light.data(),m_sliceLimit))
++        reason|=nvr30::Camera | (a.ext ? unsigned(nvr30::C0) : 0u);
+     }
+     if (!known) reason|=nvr30::LightView;
+-    if (!dropped) reason|=nvr30::InvalidDraw;
++    if (!dropped && !color) reason|=nvr30::InvalidDraw | (a.ext ? unsigned(nvr30::Retained) : 0u);
++    a.color=color;
++    if (color) { a.colorHandle=color->image()->handle(); ++a.pairedPlans; }
+     if (m_foldClears!=2 || m_nvrLayout!=63 || m_device->perfHints().preferRenderPassOps ||
+@@ -1851,3 +1888,4 @@ namespace dxvk {
+         (partial && !nvr30::compatible(a.paired,plan->current,m_sliceLimit))) {
+-      atlasReject(nvr30::Camera);
++      unsigned detail=a.ext ? nvr30::matrixIssues(partial?a.paired:plan->current,plan->current,m_sliceLimit) : 0;
++      atlasReject(nvr30::Camera | detail);
+       clean=false;
+@@ -1864,2 +1902,3 @@ namespace dxvk {
+       bindUniformBuffer(VK_SHADER_STAGE_FRAGMENT_BIT,slot,DxvkBufferSlice(a.staged->data));
++      if (a.ext==1) { a.fog=a.staged; a.fogSlot=slot; }
+       ++a.patches;
+@@ -1871,2 +1910,7 @@ namespace dxvk {
+     a.witnessed=false;
++    if (a.color) {
++      auto image=a.color->image();
++      a.colorEpoch=a.colorExpected=image->nierVersion();
++      if (image->handle()!=a.colorHandle) { atlasReject(nvr30::ColorState); clean=false; }
++    }
+     a.frame=m_nierFrame;
+@@ -1879,1 +1923,16 @@ namespace dxvk {
++  void DxvkContext::atlasFog(VkDrawIndirectCommand draw,bool same,bool screen) {
++    auto& a=m_slice;
++    if (!a.fog || a.frame!=m_nierFrame || !same) {
++      if (a.fog && !same) { atlasReject(nvr30::Fog); a.initialized=false; }
++      this->draw(1,&draw,screen);
++      return;
++    }
++    auto old=m_uniformBuffers[a.fogSlot];
++    m_cmd->track(a.fog);
++    bindUniformBuffer(VK_SHADER_STAGE_FRAGMENT_BIT,a.fogSlot,DxvkBufferSlice(a.fog->data));
++    this->draw(1,&draw,screen);
++    bindUniformBuffer(VK_SHADER_STAGE_FRAGMENT_BIT,a.fogSlot,std::move(old));
++    ++a.fogPatches;
++  }
++
+   void DxvkContext::drawIndexed(
+@@ -2604,3 +2663,4 @@ namespace dxvk {
+         if (unlikely(m_slice.active!=15 && m_slice.accepted && m_slice.plan &&
+-            m_state.om.renderTargets.depth.view==m_slice.view && m_state.vp.viewportCount==1)) {
++            m_state.om.renderTargets.depth.view==m_slice.view && m_state.vp.viewportCount==1 &&
++            (!m_slice.color || m_state.om.renderTargets.color[0].view==m_slice.color))) {
+           unsigned bit=nvr30::effectiveTile(m_state.vp.viewports[0],m_state.vp.scissorRects[0]);
+@@ -3356,2 +3416,5 @@ namespace dxvk {
+     auto& a=m_slice;
++    if (unlikely(a.initialized && a.color==imageView &&
++        clearAspects==VK_IMAGE_ASPECT_COLOR_BIT && imageView->image()->nierVersion()==a.colorEpoch+1))
++      a.colorExpected=a.colorEpoch+1;
+     if (unlikely(a.initialized && a.view==imageView && !a.witnessed &&
+@@ -7084,4 +7147,9 @@ namespace dxvk {
+       auto image=zView->image();
++      auto color=framebufferInfo.getColorTarget(0).view;
++      bool match=color==a.color && (!color || (framebufferInfo.isFullSize(color) &&
++        color->image()->handle()==a.colorHandle &&
++        color->image()->queryLayout(color->imageSubresources())!=VK_IMAGE_LAYOUT_UNDEFINED));
+       if (!a.accepted && ops.depthOps.loadOpD==VK_ATTACHMENT_LOAD_OP_CLEAR &&
+-          ops.depthOps.clearValue.depth==1 && !framebufferInfo.getColorTarget(0).view &&
++          ops.depthOps.clearValue.depth==1 && match &&
++          (!color || ops.colorOps[0].loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR) &&
+           framebufferInfo.isFullSize(zView) && !m_device->perfHints().preferRenderPassOps &&
+@@ -7094,4 +7162,13 @@ namespace dxvk {
+         }
++        if (a.active!=15 && color && (!a.witnessed || a.colorExpected!=a.colorEpoch+1 ||
++            color->image()->nierVersion()!=a.colorExpected)) {
++          atlasReject(nvr30::ColorState);
++          a.active=15;
++        }
+         a.accepted=true;
+         if (a.active!=15) {
++          if (color) {
++            a.clearColor=ops.colorOps[0].clearValue;
++            ops.colorOps[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
++          }
+           a.clear=true;
+@@ -7101,3 +7178,5 @@ namespace dxvk {
+         }
+-      } else if (a.accepted && ops.depthOps.loadOpD!=VK_ATTACHMENT_LOAD_OP_LOAD) {
++      } else if ((a.accepted && (ops.depthOps.loadOpD!=VK_ATTACHMENT_LOAD_OP_LOAD ||
++          (a.color && (!match || ops.colorOps[0].loadOp!=VK_ATTACHMENT_LOAD_OP_LOAD)))) ||
++          (!a.accepted && a.color)) {
+         // Never swallow an intervening explicit clear or discard.
+@@ -7292,8 +7371,11 @@ namespace dxvk {
+     if (partial && m_slice.clear) {
+-      VkClearAttachment clear={};
+-      clear.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
+-      clear.clearValue.depthStencil.depth=1;
++      VkClearAttachment clear[2]={};
++      clear[0].aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
++      clear[0].clearValue.depthStencil.depth=1;
++      clear[1].aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
++      clear[1].colorAttachment=0;
++      clear[1].clearValue.color=m_slice.clearColor;
+       VkClearRect rects[4];
+       auto n=nvr30::rectangles(m_slice.active,rects);
+-      m_cmd->cmdClearAttachments(DxvkCmdBuffer::ExecBuffer,1,&clear,n,rects);
++      m_cmd->cmdClearAttachments(DxvkCmdBuffer::ExecBuffer,m_slice.color?2:1,clear,n,rects);
+       m_slice.clear=false;
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index ff545f5..6087fdf 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -808,2 +808,3 @@ namespace dxvk {
+     void atlasLog() const;
++    void atlasFog(VkDrawIndirectCommand,bool,bool);
+     void atlasReject(unsigned reason);
+@@ -1669,3 +1670,9 @@ namespace dxvk {
+       struct Slot : RcObject { Rc<DxvkBuffer> data; };
+-      Rc<Slot> ring[6], staged;
++      Rc<Slot> ring[6], staged, fog;
++      Rc<DxvkImageView> color;
++      VkImage colorHandle={};
++      VkClearColorValue clearColor={};
++      uint64_t colorEpoch=0, colorExpected=0, pairedPlans=0, retained=0, fogPatches=0;
++      unsigned ext=0, fogSlot=0;
++      nvr30::Attribution why;
+       unsigned cursor=0, imm=0;
+diff --git a/src/dxvk/nvr30.h b/src/dxvk/nvr30.h
+index 904687c..6c93caf 100644
+--- a/src/dxvk/nvr30.h
++++ b/src/dxvk/nvr30.h
+@@ -7,4 +7,8 @@
+ #include <cstring>
++#include <string_view>
+
+ namespace dxvk::nvr30 {
++  inline unsigned sliceExtension(std::string_view value) {
++    return value.empty() || value=="1" ? 1 : value=="2" ? 2 : 0;
++  }
+   struct Slice {
+@@ -124,2 +128,27 @@ namespace dxvk::nvr30 {
+   };
++  // Separate counters for overlapping causes, plus a single first cause
++  // per invalid plan. Keep the legacy reject mask unchanged in mode zero.
++  enum Detail : unsigned { Retained=4096, C0=8192, C1=16384, C2=32768, C3=65536,
++    Parameters=131072, ColorState=262144, Fog=524288 };
++  struct Attribution {
++    uint64_t count[20]={}, first[20]={};
++    void add(unsigned reason,unsigned seen) {
++      bool initial=!seen;
++      for (int i=19;i>=0;--i) if ((reason & ~seen) & (1u<<i)) {
++        ++count[i];
++        if (initial) ++first[i];
++        initial=false;
++      }
++    }
++  };
++  inline unsigned matrixIssues(const Planes& old,const Planes& now,float limit) {
++    unsigned result=0;
++    for (unsigned i=0;i<12;i++)
++      if (!std::isfinite(now[i]) || old[i]!=now[i]) result|=Parameters;
++    if (!lightMatches(&old[12],&now[12])) result|=LightView;
++    for (unsigned k=0;k<4;k++)
++      if (!projection(&old[28+16*k],&now[28+16*k],limit)) result|=C0<<k;
++    return result;
++  }
++
+   struct Packet {

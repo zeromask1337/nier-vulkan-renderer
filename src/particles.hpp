@@ -3,6 +3,7 @@
 #ifndef NVR_REPLAY
 #include "shaders.hpp"
 #endif
+#include <cstdlib>
 #include <vector>
 #include <cstring>
 #include <vulkan/vulkan.h>
@@ -34,8 +35,49 @@ struct Particles {
         for(auto id:ids) if(hash==id) return true;
         return false;
     }
-    static std::vector<U> clip(const std::vector<U>& words) {
-        if(words.size()<5 || !known(digest(words.data(),words.size()*sizeof(U)).data(),vertex))
+    struct Effect {
+        std::string_view vs,fs;
+        VkPrimitiveTopology topology;
+        U position,tint;
+    };
+    // These pairs all broadcast t27[cb1.x].color.w (stride 160, offset
+    // 48) to location 1. The original FS multiplies its final finite alpha
+    // by that lane before demoting at <= 1e-4. Keep that FS verbatim.
+    static constexpr Effect effects[]={
+        {vertex[1],"d23ca03f9f9143285a93bf264faf783569be79efb144c5c84eb8e302172dd92f",
+         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,25,27},
+        {"bcb1963ad38b5327251d6092abc332a7cd58ab7790a48358b4dbb3a9681de083",
+         "cbadcbe07e739cec27fcce2db705ccf206374a9c18d764a508e7aba04ca65832",
+         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,25,27},
+        {"f5b77dbb1c13cbd56f6a98042b23b304eb12250e37a34d62912cbf1c385b7a1e",
+         "ceb64564efe40edcca990646a9c55ccd4489a6e17e5e9ae190f30fdfeb32e26c",
+         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,21,23},
+    };
+    static const Effect* match(std::string_view fs,const VkShaderModuleCreateInfo& vs,
+                               const VkGraphicsPipelineCreateInfo& p){
+        auto opt=std::getenv("NIER_PARTICLES_EXT");
+        if(opt && std::strcmp(opt,"1"))return nullptr;
+        auto& b=*p.pColorBlendState->pAttachments;
+        auto z=p.pDepthStencilState;
+        auto m=p.pMultisampleState;
+        auto r=static_cast<const VkPipelineRenderingCreateInfo*>(p.pNext);
+        if(!z || z->depthWriteEnable || z->depthTestEnable || z->stencilTestEnable ||
+           !m || m->pNext || m->alphaToCoverageEnable || m->alphaToOneEnable || m->sampleShadingEnable ||
+           m->rasterizationSamples!=VK_SAMPLE_COUNT_8_BIT || r->pNext ||
+           r->depthAttachmentFormat!=VK_FORMAT_D24_UNORM_S8_UINT ||
+           r->stencilAttachmentFormat!=r->depthAttachmentFormat ||
+           p.pColorBlendState->logicOpEnable || !b.blendEnable || b.colorBlendOp!=VK_BLEND_OP_ADD ||
+           b.srcColorBlendFactor!=VK_BLEND_FACTOR_SRC_ALPHA ||
+           b.dstColorBlendFactor!=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)return nullptr;
+        for(auto& e:effects)
+            if(e.fs==fs && p.pInputAssemblyState->topology==e.topology &&
+               digest(vs.pCode,vs.codeSize).data()==e.vs)return &e;
+        return nullptr;
+    }
+    static std::vector<U> clip(const std::vector<U>& words,const Effect* effect=nullptr) {
+        if(words.size()<5)return {};
+        auto hash=digest(words.data(),words.size()*sizeof(U));
+        if(effect?effect->vs!=hash.data():!known(hash.data(),vertex))
             return {};
         // Both normal bridge layouts share these interface IDs. Position = 25,
         // color = 27. The postamble changes position only. The clip point
@@ -49,19 +91,30 @@ struct Particles {
             if(op==253) { if(end) return {}; end=i; }
             i+=n;
         }
-        if(!end || !declarations || !boolean || end<=declarations) return {};
+        if(!end || !declarations || (!boolean && !effect) || end<=declarations) return {};
         U id=words[3],off=id++,col=id++,alpha=id++,zero=id++,pos=id++,picked=id++;
         std::vector<U> out(words.begin(),words.begin()+declarations);
+        U two=44,origin=39,one=41,position=25,tint=27;
+        if(effect){
+            position=effect->position;tint=effect->tint;
+            // All three use vec4 %6 and float %7. Factory lacks both
+            // OpTypeBool and an FP32 zero. Allocate missing declarations.
+            if(!boolean){boolean=id++;out.insert(out.end(),{(2u<<16)|20u,boolean});}
+            origin=id++;one=id++;two=id++;
+            out.insert(out.end(),{(4u<<16)|43u,7,origin,0,(4u<<16)|43u,7,one,0x3f800000,
+                                  (4u<<16)|43u,7,two,0x40000000});
+            out[1]=0x10500;
+        }
         out[3]=id;
-        out.insert(out.end(),{(7u<<16)|44u,6,off,44,39,39,41}); // OpConstantComposite
+        out.insert(out.end(),{(7u<<16)|44u,6,off,two,origin,origin,one}); // OpConstantComposite
         out.insert(out.end(),words.begin()+declarations,words.begin()+end);
         out.insert(out.end(),{
-            (4u<<16)|61u,6,col,27,                    // OpLoad
+            (4u<<16)|61u,6,col,tint,                    // OpLoad
             (5u<<16)|81u,7,alpha,col,3,              // OpCompositeExtract
-            (5u<<16)|180u,boolean,zero,alpha,39,     // OpFOrdEqual, +0 and -0
-            (4u<<16)|61u,6,pos,25,
+            (5u<<16)|180u,boolean,zero,alpha,origin,     // OpFOrdEqual, +0 and -0
+            (4u<<16)|61u,6,pos,position,
             (6u<<16)|169u,6,picked,zero,off,pos,     // OpSelect
-            (3u<<16)|62u,25,picked                   // OpStore
+            (3u<<16)|62u,position,picked                   // OpStore
         });
         out.insert(out.end(),words.begin()+end,words.end());
         return out;
@@ -82,6 +135,7 @@ struct Particles {
         if(!r || r->sType!=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO ||
            (r->pNext && static_cast<const VkBaseInStructure*>(r->pNext)->sType!=VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV) || r->viewMask || r->colorAttachmentCount!=1 || !r->pColorAttachmentFormats ||
            *r->pColorAttachmentFormats!=VK_FORMAT_B10G11R11_UFLOAT_PACK32) return false;
+        const Effect* effect=nullptr;
         for(unsigned i=0;i<2;++i) {
             const auto& s=p.pStages[i];
             if(s.stage!=(i?VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_VERTEX_BIT) ||
@@ -107,9 +161,11 @@ struct Particles {
                        blend.colorBlendOp!=VK_BLEND_OP_ADD ||
                        digest(module.pCode,module.codeSize).data()!=vertex[1]) return false;
                 } else if(topology!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || !known(hash.data(),fragment)) {
-                    return false;
+                    effect=match(hash.data(),module,p);
+                    if(!effect)return false;
                 }
 #ifndef NVR_REPLAY
+                if(effect)continue;
                 pixel=*m;
                 if(veil) {
                     pixel.pCode=shaders::mist;
@@ -123,7 +179,7 @@ struct Particles {
 #endif
             }
         }
-        code=clip({module.pCode,module.pCode+module.codeSize/4});
+        code=clip({module.pCode,module.pCode+module.codeSize/4},effect);
         if(code.empty()) return false;
         module.codeSize=code.size()*4;
         module.pCode=code.data();

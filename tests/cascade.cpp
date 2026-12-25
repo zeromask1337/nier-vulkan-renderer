@@ -504,7 +504,38 @@ static void transfers(){
     devices.erase(table);
     puts("PASS partial map and destroy invalidation, all nine strip diagnostics");
 }
+static void fsrCascade(){
+    setenv("NIER_CASCADE_FAST","3",1);
+    for(auto mode:{"","0","1","01","2"}){
+        if(*mode)setenv("NIER_FSR_OPTS",mode,1);else unsetenv("NIER_FSR_OPTS");
+        for(auto grid:{VkExtent2D{2560,1440},{1712,960},{1504,848},{1280,720},{848,480},{1712,958}}){
+            for(unsigned fault=0;fault<4;++fault){
+                Fixture f;
+                f.formats.depthAttachmentFormat=f.formats.stencilAttachmentFormat=VK_FORMAT_D24_UNORM_S8_UINT;
+                VkRenderingAttachmentInfo ds{};
+                ds.imageView=h<VkImageView>(123);
+                f.rendering.pDepthAttachment=f.rendering.pStencilAttachment=&ds;
+                f.ci[0].extent=f.ci[2].extent={grid.width,grid.height,1};
+                f.rendering.renderArea.extent=grid;
+                f.vp={0,float(grid.height),float(grid.width),-float(grid.height),0,1};
+                if(fault==1)f.ci[0].extent.width+=2;
+                if(fault==2)f.vp.width-=1;
+                if(fault==3)f.data[1]=0.5f;
+                f.record();
+                if(*mode && strcmp(mode,"1"))f.expect(safe,CascadeMiss::pipeline);
+                else if(grid.height==958)f.expect(safe,CascadeMiss::target);
+                else if(fault==1)f.expect(safe,CascadeMiss::depth);
+                else if(fault==2)f.expect(safe,CascadeMiss::viewport);
+                else if(fault==3)f.expect(safe,CascadeMiss::vertices);
+                else f.expect(fast);
+            }
+        }
+    }
+    unsetenv("NIER_FSR_OPTS");
+    puts("PASS FSR C4, five grids, rejected extent, D24S8, depth, viewport and vertex guards");
+}
 int main(){
+    fsrCascade();
     modes();guards();lifetime();transfers();
     setenv("NIER_CASCADE_FAST","3",1);
     guards();

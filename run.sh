@@ -1,7 +1,8 @@
 #!/bin/bash
-# NVR 3.1. Keep the Steam game, Proton installation and the separate tiled install untouched.
+# NVR 3.2. Keep the Steam game, Proton installation and the separate tiled install untouched.
 set -euo pipefail
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+export NIER_FOG="${NIER_FOG:-full}"
 export NIER_FSR="${NIER_FSR:-off}"
 export NIER_TEMPORAL="${NIER_TEMPORAL:-fast}"
 case "$NIER_TEMPORAL" in

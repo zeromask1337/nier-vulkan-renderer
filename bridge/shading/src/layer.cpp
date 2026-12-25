@@ -12,7 +12,7 @@
 #include <string>
 #include <unordered_map>
 #include <unistd.h>
-#include "rewrite.hpp"
+#include "extensions.hpp"
 #include "scan.hpp"
 #include <stdexcept>
 #include "packing.hpp"
@@ -30,7 +30,13 @@ PFN_vkGetDeviceProcAddr next_d;
 VkInstance inst;
 VkDevice device;
 bool active;
-unsigned r26Mask{};
+unsigned r26Mask{},shadingExt{},r26Ext{};
+std::atomic<unsigned> shadingExtConverted{},r26ExtHits{};
+void extensionReport(){
+    if(shadingExt || r26Ext)
+        std::fprintf(stderr,"NVR shadingExtConverted=%u r26ExtHits=%u\n",
+                     shadingExtConverted.load(),r26ExtHits.load());
+}
 int level; // 0 original, 1 shaders without discard, 2 all matched shaders
 std::atomic<unsigned> changes{0}, fallbacks{0};
 
@@ -68,6 +74,7 @@ struct Variant {
     std::vector<VkPipelineShaderStageCreateInfo> stages;
     std::vector<uint32_t> words;
     uint64_t hash = 0;
+    bool extended=false;
     Kind prepare(const VkGraphicsPipelineCreateInfo& src) {
         auto m = src.pMultisampleState;
         if (!m || !m->sampleShadingEnable || m->minSampleShading != 1.0f ||
@@ -89,7 +96,13 @@ struct Variant {
                 !meta->pCode || !meta->codeSize || meta->codeSize%4) return Kind::skip;
             const auto size = meta->codeSize / sizeof(uint32_t);
             hash = nier::fingerprint(meta->pCode,size);
-            if (!nier::known(hash)) return Kind::skip;
+            extended=!nier::known(hash);
+            if(extended && (!shadingExt || !nier::known(hash,shadingExt))){
+                if(shadingExt!=3 || !nier::fixedSamples(src) || meta->pNext || meta->flags ||
+                   s.flags || !s.pName || std::strcmp(s.pName,"main") ||
+                   (s.pSpecializationInfo && s.pSpecializationInfo->mapEntryCount) ||
+                   !nier::ordinary(meta->pCode,size))return Kind::skip;
+            }
             const auto kind = nier::convert(meta->pCode,size,words);
             if (kind == Kind::skip) return kind;
             pipeline = src;
@@ -119,6 +132,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint3
     if (kind==Kind::skip || static_cast<int>(kind)>level) return pass();
     auto result = buildGraphics(d,c,1,&alt.pipeline,a,out,true);
     if (result == VK_SUCCESS) {
+        if(alt.extended)++shadingExtConverted;
         if (changes.fetch_add(1)==0)
             fprintf(stderr,"NieR per-pixel shading: first pipeline enabled (%ux).\n",alt.ms.rasterizationSamples);
         return result;
@@ -133,6 +147,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint3
 void VKAPI_CALL DestroyDevice(VkDevice d,const VkAllocationCallbacks *a) {
     if (active && d==device) {
         if(coarseMode){coarseReport();bound.clear();}
+        else extensionReport();
         auto stats=paired.stats();
         if (tiles) {
             std::fprintf(stderr,"NVR probe writers %llu readers %llu variants %u attenuation %u fallbacks %u.\n",
@@ -169,6 +184,8 @@ VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo *p, const VkAlloca
         auto mode=getenv("NIER_SHADING");
         level = mode && !strcmp(mode,"full") ? 2 : mode && !strcmp(mode,"solid") ? 1 : 0;
         active = isGame() && level;
+        shadingExt=nier::option("NIER_SHADING_EXT",3);
+        r26Ext=nier::option("NIER_R26_EXT",2);
         r26Mask=active?nier::r26::mode():0;
         const char* loop=getenv("NIER_SHORT_LOOP");
         shortLoop=active && loop && !strcmp(loop,"1");

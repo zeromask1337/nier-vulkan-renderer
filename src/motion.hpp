@@ -21,12 +21,12 @@ inline unsigned postBit(ScreenPass p) {
         default: return 0;
     }
 }
-inline bool postState(const VkGraphicsPipelineCreateInfo& p,const VkPipelineRenderingCreateInfo& r) {
+inline bool postState(const VkGraphicsPipelineCreateInfo& p,const VkPipelineRenderingCreateInfo& r,bool allowDepth=false) {
     const auto& ms=*p.pMultisampleState;
     const auto& blend=*p.pColorBlendState;
     // DXVK expands the full component mask of R8 to RGBA. Only R is
     // stored. Forbid blending or dynamic state that could consume alpha.
-    if(r.pNext || r.depthAttachmentFormat || r.stencilAttachmentFormat ||
+    if(r.pNext || !screenDepth(r,allowDepth) ||
        ms.pNext || ms.flags || ms.rasterizationSamples!=VK_SAMPLE_COUNT_1_BIT ||
        ms.sampleShadingEnable || (ms.pSampleMask && !(*ms.pSampleMask&1)) ||
        blend.pNext || blend.flags || blend.logicOpEnable || !blend.pAttachments ||
@@ -102,7 +102,7 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned post
             grade=!aoTarget && !mask && single && !p.pMultisampleState->sampleShadingEnable && contour::vertex==hash.data();
             if(!grade && strcmp(hash.data(),mask?shadowVS:screenVS))return none;
         }else if(aoTarget){
-            if(!postState(p,*r))return none;
+            if(!postState(p,*r,ao::upsampleId==hash.data() && fsrOptions()))return none;
             if((postMode&post::upsampleBit) && ao::upsampleId==hash.data())return ScreenPass::upsample;
             if((postMode&post::smoothBit) && ao::smoothId==hash.data())return ScreenPass::smooth;
             if((postMode&post::depthBit) && post::depthId==hash.data())return ScreenPass::depthAO;

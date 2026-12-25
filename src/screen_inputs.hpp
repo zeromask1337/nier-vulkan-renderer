@@ -105,9 +105,10 @@ public:
         auto i=views.find(h);
         return i==views.end()?Ref{}:Ref{h,i->second.generation,layout};
     }
-    bool cascadeView(Ref r,VkFormat format) const {
+    bool cascadeView(Ref r,VkFormat format,VkExtent2D grid={}) const {
         auto* v=live(r);
-        return v && v->cascade && v->format==format;
+        return v && v->cascade && v->format==format &&
+            (!grid.width || (v->extent.width==grid.width && v->extent.height==grid.height));
     }
     void invalidate(VkDescriptorSet set){sets.erase(set);}
     template<class F> void retain(F keep){

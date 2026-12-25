@@ -9,6 +9,28 @@
 #include <vulkan/vulkan.h>
 
 namespace nvr {
+inline bool fsrOptions(){
+    const char* s=std::getenv("NIER_FSR_OPTS");
+    return !s || !std::strcmp(s,"1");
+}
+inline bool sceneGrid(unsigned w,unsigned h,bool extended){
+    return (w==2560 && h==1440) || (extended && dxvk::nvr_fsr::listed(w,h,true,{}));
+}
+// The 1x game pipeline can retain D24S8. Keep the entire depth/stencil
+// pipeline and dynamic state unchanged. Neither replacement writes depth,
+// changes coverage or discards. Only the sampled R32 image supplies Z.
+inline bool screenDepth(const VkPipelineRenderingCreateInfo& r,bool extended){
+    return (!r.depthAttachmentFormat && !r.stencilAttachmentFormat) ||
+        (extended && r.depthAttachmentFormat==VK_FORMAT_D24_UNORM_S8_UINT &&
+         r.stencilAttachmentFormat==r.depthAttachmentFormat);
+}
+inline bool screenAttachments(const VkRenderingInfo& r,bool extended){
+    auto d=r.pDepthAttachment,s=r.pStencilAttachment;
+    if(!d && !s)return true;
+    return extended && d && s && d->imageView && d->imageView==s->imageView &&
+        !d->pNext && !s->pNext && !d->resolveMode && !s->resolveMode &&
+        !d->resolveImageView && !s->resolveImageView;
+}
 enum class CascadeMode { base, fast, safe9, c4 };
 inline CascadeMode cascadeMode(){
     const char* s=std::getenv("NIER_CASCADE_FAST");
@@ -29,7 +51,7 @@ inline bool cascadeLayout(const VkGraphicsPipelineCreateInfo& p){
     if(!v || v->pNext || v->flags || v->vertexBindingDescriptionCount!=2 ||
        v->vertexAttributeDescriptionCount!=2 || !v->pVertexBindingDescriptions ||
        !v->pVertexAttributeDescriptions || !d || !d->pDynamicStates || !r ||
-       r->pNext || r->depthAttachmentFormat || r->stencilAttachmentFormat ||
+       r->pNext || !screenDepth(*r,fsrOptions()) ||
        !p.pMultisampleState || p.pMultisampleState->pNext ||
        p.pMultisampleState->rasterizationSamples!=VK_SAMPLE_COUNT_1_BIT)return false;
     for(unsigned i=0;i<2;++i){
@@ -67,27 +89,28 @@ class CascadeInputs {
     static constexpr auto atlas=VK_FORMAT_D32_SFLOAT;
     static constexpr auto depth=VK_FORMAT_R32_SFLOAT;
     static constexpr auto color=VK_FORMAT_R8G8B8A8_UNORM;
-    static constexpr VkExtent2D grid{2560,1440};
+    const bool extended=fsrOptions();
     BilateralInputs& inputs;
     using Ref=ScreenInputs::Ref;
     struct Scope {
         Ref target{};
+        VkExtent2D grid{};
         bool viewport=false;
         CascadeStrip::Streams vertices{};
     };
     std::unordered_map<VkCommandBuffer,Scope> scopes;
-    static bool native(VkExtent2D e){return e.width==grid.width && e.height==grid.height;}
+    bool supported(VkExtent2D e)const{return sceneGrid(e.width,e.height,extended);}
     static VkImageUsageFlags use(VkFormat f){
         return f==color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_SAMPLED_BIT;
     }
-    static bool eligible(const VkImageCreateInfo& p){
+    bool eligible(const VkImageCreateInfo& p)const{
         if(p.imageType!=VK_IMAGE_TYPE_2D || p.extent.depth!=1 ||
            p.samples!=VK_SAMPLE_COUNT_1_BIT || p.mipLevels!=1 || p.arrayLayers!=1 ||
            !(p.usage & use(p.format)) || p.tiling!=VK_IMAGE_TILING_OPTIMAL)return false;
         if(p.format==atlas)return !p.flags && p.extent.width==2048 && p.extent.height==2048;
         return (p.format==depth || p.format==color) &&
                !(p.flags & ~(p.format==color?VkImageCreateFlags(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT):0u)) &&
-               native({p.extent.width,p.extent.height});
+               supported({p.extent.width,p.extent.height});
     }
 public:
     explicit CascadeInputs(BilateralInputs& shared):inputs(shared){}
@@ -103,16 +126,18 @@ public:
     void begin(VkCommandBuffer cmd,const VkRenderingInfo& r){
         if(r.flags || r.pNext || r.viewMask || r.layerCount!=1 || r.colorAttachmentCount!=1 ||
            !r.pColorAttachments || r.renderArea.offset.x || r.renderArea.offset.y ||
-           !native(r.renderArea.extent) || r.pDepthAttachment || r.pStencilAttachment)return;
+           !supported(r.renderArea.extent) || !screenAttachments(r,extended))return;
         auto& a=*r.pColorAttachments;
         auto target=inputs.ref(a.imageView);
-        if(a.pNext || a.resolveMode || a.resolveImageView || !inputs.cascadeView(target,color))return;
-        scopes[cmd]={target};
+        if(a.pNext || a.resolveMode || a.resolveImageView || !inputs.cascadeView(target,color,r.renderArea.extent))return;
+        scopes[cmd]={target,r.renderArea.extent};
         ++rendering;
     }
     void viewport(VkCommandBuffer cmd,uint32_t n,const VkViewport* v){
         auto it=scopes.find(cmd);
-        if(it!=scopes.end())it->second.viewport=n==1 && v && v->x==0 && v->y==float(grid.height) &&
+        if(it==scopes.end())return;
+        auto grid=it->second.grid;
+        it->second.viewport=n==1 && v && v->x==0 && v->y==float(grid.height) &&
             v->width==float(grid.width) && v->height==-float(grid.height) &&
             v->minDepth==0 && v->maxDepth==1;
     }
@@ -130,7 +155,7 @@ public:
         Ref d{},a{};
         if(!inputs.cascadeSources(set,d,a))return CascadeMiss::descriptors;
         if(!inputs.cascadeView(a,atlas))return CascadeMiss::atlas;
-        if(!inputs.cascadeView(d,depth))return CascadeMiss::depth;
+        if(!inputs.cascadeView(d,depth,it->second.grid))return CascadeMiss::depth;
         return CascadeMiss::none;
     }
 };

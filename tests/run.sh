@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Keep the original post shader fixtures byte-exact. ao_v3 tests all modes separately.
 export NIER_AO_V3=0 NIER_AO_TAPS=0
+export NIER_SHADING_EXT=0 NIER_R26_EXT=0 NIER_PARTICLES_EXT=0 NIER_FSR_OPTS=0
 python3 -B tests/test_route.py
 python3 -B tests/test_analysis.py
 python3 -B tests/test_menu.py
@@ -85,6 +86,7 @@ for binary in "$temp"/*.spv; do
     cmp "$binary" "build/${binary##*/}"
 done
 diff -r "$temp/v3" build/v3
+diff -r "$temp/v32" build/v32
 cmp "$temp/shaders.hpp" build/shaders.hpp
 cmp "$temp/contour_fast.hpp" build/contour_fast.hpp
 cmp "$temp/contour_words.hpp" build/contour_words.hpp
@@ -108,7 +110,7 @@ echo "Testing ao_v3 and ao_taps"
 "${CXX:-g++}" "${flags[@]}" tests/ao_v3.cpp -o "$temp/ao_v3" -l:libcrypto.so.3 -pthread
 "$temp/ao_v3" "${NVR_TEST_POST:-}" "$temp"
 for target in vulkan1.2 vulkan1.3; do
-    for binary in "$temp"/{v3/,bridge/,coarse/,}*.spv; do
+    for binary in "$temp"/{v3/,v32/,bridge/,coarse/,}*.spv; do
         [[ -e "$binary" ]] || continue
         spirv-val --target-env "$target" --scalar-block-layout "$binary"
     done
@@ -117,4 +119,28 @@ done
 if [[ -n ${NVR_TEST_DXVK:-} ]]; then
     python3 -B tests/release_join.py "$NVR_TEST_DXVK"
     python3 -B tests/bridge30.py "$NVR_TEST_DXVK"
+fi
+
+# Private replay root has cache/<input SHA>.spv and ir/<packed 1x SHA>.spv.
+# Never write results into the fixture tree.
+if [[ -n ${NVR_TEST_V32:-} ]]; then
+    mkdir "$temp/new"
+    for test in v32_shading v32_particles; do
+        echo "Testing $test"
+        "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
+        SteamAppId=524220 NIER_SCENE=1 NVR_SCREEN_MENU=1 NIER_FSR_ATTENUATION=1 \
+            "$temp/$test" "$NVR_TEST_V32" "$temp/new"
+    done
+    if [[ -x "$temp/r26_probe" ]]; then
+        "$temp/r26_probe" "$temp/new" "$temp/new" "$temp/new" zones
+    fi
+    if [[ -x "$temp/r26_light" ]]; then
+        "$temp/r26_light" "$temp/new" "$temp/new" "$NVR_TEST_SLOTS/light21/private" zones
+    fi
+    for binary in "$temp/new"/*.spv; do
+        spirv-val --target-env vulkan1.3 --scalar-block-layout "$binary"
+        if [[ $(od -An -tu4 -j4 -N4 "$binary") -le 66816 ]]; then
+            spirv-val --target-env vulkan1.2 --scalar-block-layout "$binary"
+        fi
+    done
 fi

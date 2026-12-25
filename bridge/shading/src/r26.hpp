@@ -50,6 +50,44 @@ inline constexpr Material audited[]={
     {"5e55ffc1d2092777eced4b004ce129f035e9d45a6a7823ce0f409d76e365e3d2",9},
     {"4a2f6f762d60a0a99217823a85555fca1da4c9e0e5415237aa01d81a51050002",10},
 };
+// Exact compact keys after reach and before coarsening. The two columns
+// differ only in interpolation decorations. Never lower the 1x interface.
+struct Zone { const char *centroid, *single; unsigned excluded; };
+inline constexpr Zone zones[]={
+    // 83ab8d22, excluded light lists (point = 1, spot = 2)
+    {"70d3971b9095dbe1823ca0ad35dec433a183c4320cf122e2ebc359c593210f58",
+     "e0d00fc04a845edebea70dd339f716b2b2c0b61a7e0714cc2afacce0a293feca", 2},
+    // 90e10074, excluded light lists (point = 1, spot = 2)
+    {"217b4f0469f8029e7a7e4fc438d6f4fefce573500d1220880af3e9faef7ad7d0",
+     "594ef9a9987400e5a7895278305edb4b393c09f072813339fad248c2f7ed437e", 1},
+    // c448d979, excluded light lists (point = 1, spot = 2)
+    {"2ff8b5a2c3fef66701f5955f470616fc9f7c5fff6569221be686265425dca831",
+     "a2477c6c63503baee0212cd31ae6fae7025164fc93eb7d6124664eaab419d10e", 0},
+    // 4882f692, excluded light lists (point = 1, spot = 2)
+    {"518e2404e84e836bf5bbd9981033fe21d7f5e9f1868d1fe9e21409e8ce629a6a",
+     "b4b19b0b51a32d9da49fe691dc44f00903769be57c0361560c3b070136d0ded4", 0},
+    // d724cade, excluded light lists (point = 1, spot = 2)
+    {"ae8fb141e48d96f2ea3785f8b3b7a4f34b12160e6ff496087bba2e5c75b64b56",
+     "ec23308ba6b514a11da114b2f3b11d134bc189fe62a63a90cea9dc7f1cc4ea3a", 3},
+};
+// Verified against the corresponding v3.1 compact module after converting
+// a scratch copy to centroid. The single-sample shader keeps its Sample ABI.
+inline constexpr Material singles[]={
+    {"3bfc65d62a7f4fab3031c0a29ef98f0c97c7e97215763cca7ec82ff41ba9fbea",1},
+    {"781d79e3311a2f5d549f88f66cb4a381d002c9269a499a0691d4103d93ca7b8f",2},
+    {"8157f6b5983bf66026e9cc1c4aa71a8bda2e89361665d65c13b544d77efa457d",3},
+    {"229d22f53ad2190d3bab833b384a7efc35ebe24885b9e8e9c8b012db61a754f5",4},
+    {"56419e8f26325220a52a39ba6e72c2c25b98bb7b3e51fd340e892b248136d4d2",4},
+    {"717965d8806822675673e324f532e4ec5a03b3fe81063224b51075db1ec2aa2e",5},
+    {"e5d4dafef124073ffb23a20def132aaec85e2235b73938ac6e2d74ba7041f7d6",6},
+    {"2700727237b551945dc1bc8f82ae3d7f30ee89af31127093365287656f602867",7},
+    {"e7065ef1f5ee631dccf17ae6628ee36ad0608de79ebd8480908186aa205d1198",8},
+    {"105ff19d4856b39206b7f799d925aaa25e15a2a5cb6576ff47c0f02123bdf729",8},
+    {"68f23a34e0e7214e9f6b0f7fad923db068ed9ff5bef3c15d605ac2cff733c246",9},
+    {"1fdec469b2359314fc553b819f4bac059424d1e945147d4798f69451bc07fa33",9},
+    {"4dc852ef1972b5394e4f223c37ae78db0c6202289a2187e2135191d63502bc61",10},
+    {"e2939264f7a367f9661ee6965628e9a22f9a767807a475c5fcf6206ac668f228",10},
+};
 struct Edit {
     // One slot per original instruction. Prefixes and replacement operands
     // are separate so multiple bits can use the same verified ID space.
@@ -70,7 +108,8 @@ struct Edit {
     size_t functions=0;
     std::array<size_t,2> loops{};
     unsigned rank;
-    explicit Edit(const Code& c,unsigned r):def(c[3]),next(c[3]),rank(r){
+    unsigned excluded;
+    explicit Edit(const Code& c,unsigned r,unsigned skip=0):def(c[3]),next(c[3]),rank(r),excluded(skip){
         W label=0;
         unsigned loop=0;
         for(size_t p=5;p<c.size();){
@@ -122,7 +161,7 @@ struct Edit {
     bool lights(bool spot){
         size_t loop=loops[spot];
         bool empty=spot?(rank<=3 || rank==5):rank==9;
-        if(empty)return true;
+        if(rank ? empty : (excluded & (spot?2u:1u)))return true;
         size_t i=loop;
         while(i<loop+60 && !(rows.at(i).op()==OpExtInst && rows[i][4]==GLSLstd450InverseSqrt))++i;
         size_t s=i+(spot?35:4);
@@ -191,7 +230,21 @@ struct Edit {
     // derivatives. All IDs below refer to the SHA-pinned pre-edit IR.
     bool probe(){
         constexpr W denomId[]={0,1001,1035,1090,1292,1007,999,1004,999,1001,1035};
-        size_t i=def.at(denomId[rank]),start=i-33,join=i+17;
+        size_t i=0;
+        if(rank)i=def.at(denomId[rank]);
+        else {
+            // Locate the unique post-loop sqrt(1/fma(...,1)) chain.
+            for(size_t j=loops[1]+34;j+17<rows.size();++j){
+                auto& d=rows[j];auto& div=rows[j+1];auto& root=rows[j+2];
+                if(d.op()!=OpExtInst || d[4]!=GLSLstd450Fma || d[7]!=one ||
+                   div.op()!=OpFDiv || div[3]!=one || div[4]!=d[2] ||
+                   root.op()!=OpExtInst || root[4]!=GLSLstd450Sqrt || root[5]!=div[2])continue;
+                if(i)return false;
+                i=j;
+            }
+            if(!i)return false;
+        }
+        size_t start=i-33,join=i+17;
         auto& first=rows.at(start);
         auto& denom=rows.at(i);
         auto& out=rows.at(join);
@@ -256,17 +309,29 @@ inline void spirv15(Code& code){
     }
     code[1]=0x00010500;
 }
-inline bool rewrite(const Code& src,unsigned bits,Code& out) noexcept {
+enum class Extension { off, msaa, single };
+inline bool rewrite(const Code& src,unsigned bits,Code& out,
+                    Extension ext=Extension::off,bool* added=nullptr) noexcept {
     if(!bits || (bits&~6u) || src.size()<6 || src[0]!=MagicNumber)return false;
     try {
         auto sha=scan::hash(src.data(),src.size());
-        for(auto& m:audited)if(sha==m.sha){
+        auto edit=[&](unsigned rank,unsigned excluded,bool extra){
+            if(excluded==3 && !(bits&4))return false;
             Code result(src.begin(),src.begin()+5);
-            if(!Edit(src,m.rank).apply(bits,result) || result==src)return false;
+            if(!Edit(src,rank,excluded).apply(bits,result) || result==src)return false;
             spirv15(result);
             out.swap(result);
+            if(added)*added=extra;
             return true;
+        };
+        bool single=ext==Extension::single;
+        if(single){
+            for(auto& m:singles)if(sha==m.sha)return edit(m.rank,0,true);
+        }else{
+            for(auto& m:audited)if(sha==m.sha)return edit(m.rank,0,false);
         }
+        if(ext!=Extension::off)
+            for(auto& z:zones)if(sha==(single?z.single:z.centroid))return edit(0,z.excluded,true);
     }catch(...){}
     return false;
 }

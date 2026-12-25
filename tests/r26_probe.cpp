@@ -114,7 +114,8 @@ struct Probe {
     }
 };
 int main(int argc,char** argv){
-    assert(argc==4);
+    assert(argc==4 || argc==5);
+    const bool zones=argc==5;
     mt19937 gen(2697);
     auto rnd=[&](){return float(gen()>>8)/16777216;};
     auto vec=[&](){return V{rnd()*2-1,rnd()*2-1,rnd()*2-1};};
@@ -129,10 +130,12 @@ int main(int argc,char** argv){
     }
     cb.report("R26 #4 immutable CB1 divide");
     constexpr W ids[]={1001,1035,1090,1292,1007,999,1004,999,1001,1035};
-    for(unsigned rank=1;rank<=10;++rank)for(bool direct:{false,true}){
+    for(unsigned rank=1;rank<=(zones?5u:10u);++rank)for(bool direct:{false,true}){
         string base=string("R26_")+(rank<10?"0":"")+to_string(rank)+"_BP";
         string name=base+(direct?"-direct":"");
-        W id=ids[rank-1];
+        constexpr W zoneIds[]={999,1001,1001,1136,1001};
+        if(zones)name=base="zone"+to_string(rank)+(direct?"-one":"");
+        W id=(zones?zoneIds:ids)[rank-1];
         Probe original(fs::path(argv[direct?2:1])/(base+".spv"),id);
         vector<Probe> modes;
         for(unsigned m:{2u,4u,6u})modes.emplace_back(fs::path(argv[3])/(name+"-"+to_string(m)+".spv"),id);
@@ -156,5 +159,5 @@ int main(int argc,char** argv){
         printf("PASS %s GI masks 2/4/6, default 35840 shortcut and 5120 fallback inputs\n",name.c_str());
     }
     gi.report("R26 GI normalized direction");
-    assert(gi.n==3440640 && gi.worst==0);
+    assert(gi.n==(zones?1720320u:3440640u) && gi.worst==0);
 }

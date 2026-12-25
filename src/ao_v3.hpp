@@ -5,6 +5,7 @@
 namespace nvr {
 namespace modern {
 #include "v3/linear.inc"
+#include "v32/linear.inc"
 }
 
 // Private descriptor pools are owned by command-buffer recordings. Recycle
@@ -14,17 +15,18 @@ struct AoV3 : V3Inputs {
     static constexpr auto r32=VK_FORMAT_R32_SFLOAT,r8=VK_FORMAT_R8_UNORM;
     static constexpr auto sampled=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     static constexpr unsigned cutoff=0x3ba38392;
+    const bool extended=fsrOptions();
     unsigned bits{};
     VkDevice d{};
     Dispatch api{};
     std::mutex guard;
     bool stopped{};
-    unsigned linHits{},fullHits{},fallbacks{},rejectMask{};
+    unsigned linHits{},fullHits{},fallbacks{},rejectMask{},inputRejectMask{};
     void reject(unsigned reason){++fallbacks;rejectMask|=reason;}
     void report(){
         std::lock_guard lock(guard);
-        std::fprintf(stderr,"NVR aoV3Lin4Hits=%u aoV3R16FullHits=%u aoV3Fallbacks=%u aoV3RejectMask=%x\n",
-            linHits,fullHits,fallbacks,rejectMask);
+        std::fprintf(stderr,"NVR aoV3Lin4Hits=%u aoV3R16FullHits=%u aoV3Fallbacks=%u aoV3RejectMask=%x aoV3InputRejectMask=%x\n",
+            linHits,fullHits,fallbacks,rejectMask,inputRejectMask);
     }
     template<class F> void update(F action) noexcept {
         std::lock_guard lock(guard);
@@ -41,7 +43,7 @@ struct AoV3 : V3Inputs {
     struct Layout {
         VkPipelineLayout linear{};
     };
-    struct Program {unsigned pass{}; VkPipelineLayout layout{}; VkPipeline a{},b{};};
+    struct Program {unsigned pass{}; VkPipelineLayout layout{}; VkPipeline a{},b{},aGrid{},bGrid{};};
     struct Bound {
         VkPipelineLayout layout{};
         std::array<VkDescriptorSet,3> set{};
@@ -81,6 +83,7 @@ struct AoV3 : V3Inputs {
         Bound graphics{};
         VkImageView target{};
         unsigned w{},h{},vw{},vh{},sw{},sh{};
+        bool attached{};
     };
     Recordings<Cmd> commands;
     FastHandles hotPipelines;
@@ -101,8 +104,7 @@ struct AoV3 : V3Inputs {
         if(sampler)DestroySampler(d,sampler,nullptr);
     }
     void release(Program p){
-        if(p.a)api.destroy(d,p.a,nullptr);
-        if(p.b)api.destroy(d,p.b,nullptr);
+        for(auto h:{p.a,p.b,p.aGrid,p.bGrid})if(h)api.destroy(d,h,nullptr);
     }
     bool init(VkDevice device,Dispatch dispatch,PFN_vkGetDeviceProcAddr next,unsigned mode,
               VkPhysicalDevice gpu,VkInstance instance,PFN_vkGetInstanceProcAddr get){
@@ -147,10 +149,17 @@ struct AoV3 : V3Inputs {
             auto& prog=programs[key];prog.layout=p.layout;
             PipelineFactory factory(d,api);
             if(pass==ScreenPass::smooth){
-                prog.pass=14;prog.a=factory.fragment(alt,modern::R14_LIN4);prog.b=factory.fragment(alt,modern::R15_LIN4);
+                prog.pass=14;
+                prog.a=factory.fragment(alt,modern::R14_LIN4);
+                prog.b=factory.fragment(alt,modern::R15_LIN4);
+                if(extended){
+                    prog.aGrid=factory.fragment(alt,modern::R14_LIN4_GRID);
+                    prog.bGrid=factory.fragment(alt,modern::R15_LIN4_GRID);
+                }
             }else{
                 prog.pass=16;
                 prog.a=factory.fragment(alt,modern::R16_LIN_FULLDEPTH);
+                if(extended)prog.aGrid=factory.fragment(alt,modern::R16_LIN_FULLDEPTH_GRID);
             }
         }
     }
@@ -202,9 +211,10 @@ struct AoV3 : V3Inputs {
         record(cmd,[&](Cmd& c){
             c.target={};
             if(i.flags || i.viewMask || i.layerCount!=1 || i.colorAttachmentCount!=1 || !i.pColorAttachments ||
-               i.pDepthAttachment || i.pStencilAttachment || i.renderArea.offset.x || i.renderArea.offset.y)return;
+               !screenAttachments(i,extended) || i.renderArea.offset.x || i.renderArea.offset.y)return;
             auto& a=*i.pColorAttachments;
             if(a.resolveMode || a.storeOp!=VK_ATTACHMENT_STORE_OP_STORE)return;
+            c.attached=i.pDepthAttachment!=nullptr;
             c.target=a.imageView;c.w=i.renderArea.extent.width;c.h=i.renderArea.extent.height;
         });
     }
@@ -214,10 +224,12 @@ struct AoV3 : V3Inputs {
     void viewport(VkCommandBuffer cmd,unsigned n,const VkViewport* v){
         record(cmd,[&](Cmd& c){viewport(c,n,v);});
     }
-    static void viewport(Cmd& c,unsigned n,const VkViewport* v){
+    void viewport(Cmd& c,unsigned n,const VkViewport* v)const{
         c.vw=c.vh=0;
         if(n==1 && v && !v->x && v->y==-v->height && v->minDepth==0 && v->maxDepth==1 &&
-           ((v->width==1280 && v->y==720) || (v->width==2560 && v->y==1440))){
+           v->width>0 && v->width<=2560 && v->y>0 && v->y<=1440 &&
+           v->width==float(unsigned(v->width)) && v->y==float(unsigned(v->y)) &&
+           (extended || (v->width==1280 && v->y==720) || (v->width==2560 && v->y==1440))){
             c.vw=unsigned(v->width);c.vh=unsigned(v->y);
         }
     }
@@ -241,20 +253,29 @@ struct AoV3 : V3Inputs {
         if(q==programs.end())return false;
         auto& p=q->second;
         auto dst=get(c.target);
-        unsigned w=p.pass==16?2560:1280,h=p.pass==16?1440:720;
-        if(!c.target || c.w!=w || c.h!=h || c.vw!=w || c.vh!=h || c.sw!=w || c.sh!=h ||
+        unsigned w=c.w,h=c.h;
+        if(w>2560 || h>1440 || (c.attached && p.pass!=16) ||
+           !(p.pass==16?sceneGrid(w,h,extended):sceneGrid(2*w,2*h,extended))){reject(4);return false;}
+        unsigned halfW=p.pass==16?w/2:w,halfH=p.pass==16?h/2:h;
+        if(!c.target || c.vw!=w || c.vh!=h || c.sw!=w || c.sh!=h ||
            b.layout!=p.layout || !layouts.count(p.layout) || !b.set[0] || !b.set[1] || !b.set[2] ||
            dst.w!=w || dst.h!=h || !(dst.use&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || dst.format!=r8){reject(4);return false;}
         auto& l=layouts.at(p.layout);
         auto t0=slot(b.set[1],0),t1=slot(b.set[1],1);
         if(!batch.native){reject(16);return false;}
         std::array<uint32_t,8> u{};
-        if(!source(t0,r8,1280,720) || !uniform(slot(b.set[2],0),u) || !direction(u)){reject(32);return false;}
+        // Preserve the aggregate reason and distinguish the first failed guard.
+        if(!source(t0,r8,halfW,halfH)){inputRejectMask|=1;reject(32);return false;}
+        if(!uniform(slot(b.set[2],0),u)){inputRejectMask|=2;reject(32);return false;}
+        if(!direction(u)){inputRejectMask|=4;reject(32);return false;}
         VkPipeline pipeline{};
         if(p.pass==16){
-            if(!source(t1,r32,2560,1440)){reject(64);return false;}
-            pipeline=p.a;
-        }else pipeline=direction(u)==14?p.a:p.b;
+            if(!source(t1,r32,w,h)){reject(64);return false;}
+            pipeline=(w==2560 && h==1440)?p.a:p.aGrid;
+        }else{
+            const bool native=w==1280 && h==720;
+            pipeline=direction(u)==14?(native?p.a:p.aGrid):(native?p.b:p.bGrid);
+        }
         if(!pipeline || !l.linear){reject(2);return false;}
         BatchWrites inputs;
         inputs.add(1,{VK_DESCRIPTOR_TYPE_SAMPLER,{sampler,{},VK_IMAGE_LAYOUT_UNDEFINED}});

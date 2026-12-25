@@ -24,6 +24,9 @@ static auto dest=h<VkImageView>(12);
 static auto full=h<VkImageView>(13);
 static auto a=h<VkPipeline>(15);
 static auto b=h<VkPipeline>(16);
+static auto aGrid=h<VkPipeline>(25);
+static auto bGrid=h<VkPipeline>(26);
+static VkPipeline expectedA,expectedB;
 static auto ordinary=h<VkPipeline>(17);
 static auto memory=h<VkDeviceMemory>(18);
 static auto buf=h<VkBuffer>(19);
@@ -31,7 +34,7 @@ static auto sampler=h<VkSampler>(21);
 static auto linear=h<VkPipelineLayout>(23);
 static VkDescriptorSet priv[2];
 static bool wroteSampler;
-static void exercise(unsigned mode){
+static void exercise(unsigned mode,unsigned width=2560,unsigned height=1440){
     auto& device=devices[table]=std::make_unique<Device>();
     auto& v=*(device->ao=std::make_unique<AoV3>());
     v.bits=mode;
@@ -64,7 +67,7 @@ static void exercise(unsigned mode){
     };
     v.CmdDraw=[](VkCommandBuffer,unsigned n,unsigned i,unsigned first,unsigned base){
         assert(n==4 && i==1 && !first && !base);
-        assert((bound==a || bound==b) && current[0]==priv[0] && current[1]==priv[1] && current[2]==cb);
+        assert((bound==expectedA || bound==expectedB) && current[0]==priv[0] && current[1]==priv[1] && current[2]==cb);
         ++draws;
     };
     auto add=[&](VkImageView view,VkFormat format,unsigned w,unsigned height){
@@ -72,8 +75,8 @@ static void exercise(unsigned mode){
         v.images[im]=v.views[view]={im,format,w,height,VK_IMAGE_USAGE_SAMPLED_BIT|
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
     };
-    add(depth,v.r32,2560,1440);add(blurSrc,v.r8,1280,720);
-    add(dest,v.r8,1280,720);add(full,v.r8,2560,1440);
+    add(depth,v.r32,width,height);add(blurSrc,v.r8,width/2,height/2);
+    add(dest,v.r8,width/2,height/2);add(full,v.r8,width,height);
     v.layouts[layout]={linear};
     v.sampler=sampler;v.samplers=h<VkDescriptorSetLayout>(2);v.textures=h<VkDescriptorSetLayout>(3);
     std::array<unsigned,12> data={0,0,0x45200000,0x44b40000,0,0x3f800000,0x44f9ff5d,v.cutoff,
@@ -102,6 +105,9 @@ static void exercise(unsigned mode){
         color.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo info{};info.layerCount=1;info.colorAttachmentCount=1;info.pColorAttachments=&color;
         info.renderArea.extent={target.w,target.h};
+        VkRenderingAttachmentInfo ds{};
+        ds.imageView=h<VkImageView>(199);
+        if(view==full && v.extended)info.pDepthAttachment=info.pStencilAttachment=&ds;
         v.start(cmd,info);
         VkViewport vp{0,float(target.h),float(target.w),-float(target.h),0,1};
         v.viewport(cmd,1,&vp);v.scissor(cmd,1,&info.renderArea);
@@ -110,8 +116,17 @@ static void exercise(unsigned mode){
     render(dest);
     assert(!v.draw(cmd,batch));
     v.sets[images][0]={v.sampled,{{},blurSrc,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    const bool nativeGrid=width==2560 && height==1440;
+    expectedA=nativeGrid?a:aGrid;
+    expectedB=nativeGrid?b:bGrid;
     if(mode&1){
-        v.programs[orig]={14,layout,a,b};
+        v.programs[orig]={14,layout,a,b,v.extended?aGrid:nullptr,v.extended?bGrid:nullptr};
+        if(v.extended){
+            auto& src=v.views.at(blurSrc);
+            ++src.w;assert(!v.draw(cmd,batch) && v.inputRejectMask==1);--src.w;
+            --v.allocationSizes[memory];assert(!v.draw(cmd,batch) && v.inputRejectMask==3);++v.allocationSizes[memory];
+            data[7]++;assert(!v.draw(cmd,batch) && v.inputRejectMask==7 && v.rejectMask==32);data[7]--;
+        }
         fail=true;assert(!v.draw(cmd,batch));fail=false;
         data[8]=0;assert(!v.draw(cmd,batch));data[8]=0x3f800000;
         wroteSampler=false;assert(v.draw(cmd,batch) && wroteSampler);
@@ -119,11 +134,11 @@ static void exercise(unsigned mode){
         assert(v.linHits==2 && bound==orig && current[0]==heap && current[1]==images && current[2]==cb);
     }
     render(full);
-    v.programs[orig]={16,layout,(mode&2)?a:nullptr,{}};
+    v.programs[orig]={16,layout,(mode&2)?a:nullptr,{},(mode&2)&&v.extended?aGrid:nullptr,{}};
     assert(!v.draw(cmd,batch));
     v.sets[images][1]={v.sampled,{{},depth,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     data[7]++;assert(!v.draw(cmd,batch));data[7]--;
-    c.vw=1920;assert(!v.draw(cmd,batch));c.vw=2560;
+    c.vw=1920;assert(!v.draw(cmd,batch));c.vw=width;
     assert(v.draw(cmd,batch)==bool(mode&2));
     ++v.epoch;wroteSampler=false;updates=0;
     assert(v.draw(cmd,batch)==bool(mode&2));
@@ -179,6 +194,8 @@ int main(int argc,char** argv){
             setenv(key,invalid,1);assert(post::aoMode(key)==0);
         }
     }
+    setenv("NIER_FSR_OPTS","0",1);
+    assert(!AoV3{}.extended);
     for(int m=-1;m<=3;++m)for(int t=-1;t<=3;++t){
         auto apply=[](const char* key,int value){
             if(value<0)unsetenv(key);
@@ -207,5 +224,13 @@ int main(int argc,char** argv){
         result[1]=legacy[1];
         assert(!strcmp(digest(result.data(),result.size()*4).data(),hashes[taps-1]));
     }
+    for(auto mode:{"","1"}){
+        if(*mode)setenv("NIER_FSR_OPTS",mode,1);else unsetenv("NIER_FSR_OPTS");
+        assert(AoV3{}.extended);
+        for(auto grid:{VkExtent2D{2560,1440},{1712,960},{1504,848},{1280,720},{848,480}})
+            exercise(3,grid.width,grid.height);
+    }
+    unsetenv("NIER_FSR_OPTS");
+    puts("PASS FSR AO, five grids, D24S8, restoration, source, b0 and direction diagnostics");
     puts("PASS 25 AO mode/tap combinations including unset, dispatch table, descriptors and restoration");
 }

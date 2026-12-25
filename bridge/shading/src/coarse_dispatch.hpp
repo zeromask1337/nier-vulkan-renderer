@@ -22,6 +22,7 @@ void configureCoarse(){
     trimDispatch=coarseMode && (!d || !strcmp(d,"1"));
 }
 void coarseReport(){
+    extensionReport();
     std::fprintf(stderr,"NVR c2CoarseMode=%u c2CoarseDispatch=%u c2CoarseReaders=%u c2CoarseDispatches=%llu c2CoarseFallbacks=%u\n",
         coarseMode,unsigned(trimDispatch),coarseReaders.load(),
         (unsigned long long)coarseDispatches.load(),coarseFallbacks.load());

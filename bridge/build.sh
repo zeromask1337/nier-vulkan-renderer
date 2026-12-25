@@ -61,6 +61,7 @@ patch --batch --no-backup-if-mismatch --fuzz=0 -p1 < "$base/src/menu.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/render-graph.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/v30.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/v31.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/v32.patch"
 glslangValidator -V --target-env vulkan1.2 --vn nvrWindCode -o src/dxvk/nvr_wind_spv.h "$base/src/wind.comp"
 as --64 -o "$work/screen.o" "$base/src/screen.s"
 ld -T "$base/src/screen.ld" -o "$out/screen.bin" "$work/screen.o"
@@ -101,4 +102,5 @@ meson setup "${opts[@]}" --cross-file build-win64.txt --buildtype release --stri
     -Doptimization=2 --wrap-mode=nodownload build
 ninja -C build -j "${JOBS:-6}" src/d3d11/d3d11.dll src/dxgi/dxgi.dll
 cp build/src/{d3d11/d3d11,dxgi/dxgi}.dll "$out/"
-x86_64-w64-mingw32-strip "$out"/{d3d11,dxgi}.dll
+# GNU strip otherwise replaces the zero PE timestamp with the build date.
+SOURCE_DATE_EPOCH=0 x86_64-w64-mingw32-strip "$out"/{d3d11,dxgi}.dll

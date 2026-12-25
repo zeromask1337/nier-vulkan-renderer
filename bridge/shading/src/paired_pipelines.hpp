@@ -113,18 +113,38 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                 auto ms=p->pMultisampleState;
                 static const bool reachOne=dxvk::nvr_fsr::available &&
                     dxvk::nvr_fsr::enabled("NIER_FSR_ATTENUATION");
-                bool single=reachOne && ms && p->stageCount==2 &&
+                static const bool nativeAA=[]{
+                    auto fsr=std::getenv("NIER_FSR");
+                    return dxvk::nvr_fsr::authorized() && fsr && !std::strcmp(fsr,"native-aa") &&
+                        dxvk::nvr_fsr::enabled("NIER_FSR_ATTENUATION");
+                }();
+                bool single=(reachOne || (r26Ext==2 && nativeAA)) && ms && p->stageCount==2 &&
                     ms->rasterizationSamples==VK_SAMPLE_COUNT_1_BIT &&
                     !ms->alphaToCoverageEnable && !ms->alphaToOneEnable;
-                if ((allowed || single) && nier::reach::filter(v,2)) {
+                if ((allowed || (single && reachOne)) && nier::reach::filter(v,2)) {
                     if(!attenuations.fetch_add(1) && single)
                         std::fprintf(stderr,"NVR single-sample light attenuation active.\n");
                 }
                 const unsigned mask=r26Mask;
                 std::vector<uint32_t> edited;
-                const bool tier=mask && ms && ms->rasterizationSamples==VK_SAMPLE_COUNT_8_BIT &&
+                using Ext=nier::r26::Extension;
+                bool added=false;
+                const bool one=r26Ext==2 && single && nier::fixedSamples(*p) &&
+                    *static_cast<const VkPipelineRenderingCreateInfo*>(p->pNext)->pColorAttachmentFormats==
+                        VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+                const bool eight=ms && ms->rasterizationSamples==VK_SAMPLE_COUNT_8_BIT &&
                     !ms->alphaToCoverageEnable && !ms->alphaToOneEnable &&
-                    (allowed || directReader(*p)) && nier::r26::rewrite(v,mask,edited);
+                    (allowed || directReader(*p));
+                const auto ext=one?Ext::single:r26Ext && allowed?Ext::msaa:Ext::off;
+                const auto tier=[&]{
+                    if(!mask || !(eight || one))return false;
+                    if(one && !reachOne){
+                        auto candidate=v;
+                        nier::reach::filter(candidate,2);
+                        return nier::r26::rewrite(candidate,mask,edited,ext,&added);
+                    }
+                    return nier::r26::rewrite(v,mask,edited,ext,&added);
+                }();
                 // Hash the original compact ABI first. Both compilation
                 // attempts must consume the same record layout.
                 if(coarseMode && (!probes::coarsen(v,coarseMode) ||
@@ -136,12 +156,14 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                 stages[i].pNext=&mod;
                 auto alt=*p;
                 alt.pStages=stages.data();
-                return makePair(d,graphics,out,a,original,[&](VkPipeline* fast){
+                bool compiled=false;
+                auto result=makePair(d,graphics,out,a,original,[&](VkPipeline* fast){
                     if(tier){
                         mod.pCode=edited.data();
                         mod.codeSize=edited.size()*sizeof(uint32_t);
                         auto result=realCreateGraphicsPipelines(d,c,1,&alt,nullptr,fast);
                         if(result==VK_SUCCESS){
+                            compiled=added && *fast;
                             static std::atomic<unsigned> hits{};
                             if(!hits.fetch_add(1))std::fprintf(stderr,"NVR R26 mask %u active.\n",mask);
                             return result;
@@ -155,6 +177,9 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                     }
                     return realCreateGraphicsPipelines(d,c,1,&alt,nullptr,fast);
                 });
+                if(compiled && result==VK_SUCCESS && paired.stats().state!=probes::Pairing::State::standard)
+                    ++r26ExtHits;
+                return result;
             }
         }
         return original();
