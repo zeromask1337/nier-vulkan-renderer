@@ -7,6 +7,7 @@ export NIER_SHADING_EXT=0 NIER_R26_EXT=0 NIER_PARTICLES_EXT=0 NIER_FSR_OPTS=0
 unset NIER_MSAA NIER_FOG NIER_EFFECT_FOG_ALIAS
 python3 -B tests/test_route.py
 python3 -B tests/test_analysis.py
+python3 -B tests/test_paired.py
 python3 -B tests/test_menu.py
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT

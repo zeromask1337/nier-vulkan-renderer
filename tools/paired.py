@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check observer frame logs against the experiment windows and resample whole pairs."""
 import argparse
+from bisect import bisect_right
 import csv
 import gzip
 from pathlib import Path
@@ -23,28 +24,39 @@ def percentile(values, fraction):
     return a[min(len(a)-1, int(fraction*len(a)))]
 
 
-def read(directory):
+def checked_windows(directory):
+    """Yield the summary, complete frames and durations for each verified window."""
     frames = rows(directory / "frames.csv")
-    if any(int(b["mono_ns"]) <= int(a["mono_ns"]) for a, b in zip(frames, frames[1:])):
+    ends = [int(r["mono_ns"]) for r in frames]
+    if any(b <= a for a, b in zip(ends, ends[1:])):
         raise ValueError(f"{directory} has unordered timestamps")
-    if any(not (0 < float(r["dt_ms"]) < math.inf) for r in frames):
+    durations = [float(r["dt_ms"]) for r in frames]
+    if any(not (0 < dt < math.inf) for dt in durations):
         raise ValueError(f"{directory} has invalid intervals")
-    windows = []
-    for row in rows(directory / "summary.csv"):
+    summary = rows(directory / "summary.csv")
+    if not summary:
+        raise ValueError("no measurements")
+    for row in summary:
         start, stop = int(row["start"]), int(row["stop"])
-        span = [r for r in frames if start < int(r["mono_ns"])-int(float(r["dt_ms"])*1e6)
-                and int(r["mono_ns"]) <= stop]
-        times = [float(r["dt_ms"]) for r in span]
-        if (len(times) != int(row["frames"]) or not times or
-            abs(mean(times)-float(row["mean_ms"])) > 0.000051 or
-            abs(1000/mean(times)-float(row["fps"])) > 0.00051):
+        # End timestamps are ordered. Starts may not be, so check the
+        # complete-frame rule for every candidate, including the last one.
+        lo, hi = bisect_right(ends, start), bisect_right(ends, stop)
+        indices = [i for i in range(lo, hi) if start < ends[i] - int(durations[i] * 1e6)]
+        times = [durations[i] for i in indices]
+        if len(times) != int(row["frames"]) or not times:
             raise ValueError(f"{directory} window {row['i']} does not reproduce")
+        average = mean(times)
+        if (abs(average-float(row["mean_ms"])) > 0.000051 or
+                abs(1000/average-float(row["fps"])) > 0.00051):
+            raise ValueError(f"{directory} window {row['i']} does not reproduce")
+        span = [frames[i] for i in indices]
         if any(int(r["result"]) not in (0, 1000001003) for r in span):
             raise ValueError(f"{directory} has a failed presentation")
-        windows.append((row["mode"], times))
-    if not windows:
-        raise ValueError("no measurements")
-    return windows
+        yield row, span, times
+
+
+def read(directory):
+    return [(row["mode"], times) for row, _, times in checked_windows(directory)]
 
 
 def describe(windows, tag, paired):

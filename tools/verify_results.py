@@ -14,17 +14,15 @@ PAIRS = {"v167LaneFast": ("0","4"), "v169LaneFast": ("0","1"),
          "v177LaneHdr": ("0","9"), "v177SouthHdr": ("0","9")}
 
 def verify(directory):
-    windows = paired.read(directory)
+    windows = []
     gpu = paired.rows(directory / "gpu.csv")
-    frames = paired.rows(directory / "frames.csv")
-    meta = paired.rows(directory / "summary.csv")
     end = 0
-    for i, row in enumerate(meta):
+    for i, (row, rows, ms) in enumerate(paired.checked_windows(directory)):
         start, stop = int(row["start"]), int(row["stop"])
         if start < end or stop <= start or i != int(row["i"]):
             raise ValueError(f"{directory} unordered windows")
         end = stop
-        ms = windows[i][1]
+        windows.append((row["mode"], ms))
         if (abs(median(ms)-float(row["median_ms"])) > .000051 or
                 abs(paired.percentile(ms,.99)-float(row["p99_ms"])) > .000051):
             raise ValueError(f"{directory} tail mismatch")
@@ -32,8 +30,6 @@ def verify(directory):
             raise ValueError(f"{directory} no GPU sample in window")
         if directory.name.startswith(("v191", "v192", "v193")):
             # Extra eight dispatches are the reconstruction kernel and AMD's seven stages.
-            rows = [r for r in frames if start < int(r["mono_ns"])-int(float(r["dt_ms"])*1e6)
-                    and int(r["mono_ns"]) <= stop]
             expected = 12 if directory.name[4] in "QBP" else 4
             deviations = [(int(r["frame"]), int(r["dispatches"])) for r in rows
                           if int(r["dispatches"]) != expected]
@@ -43,7 +39,7 @@ def verify(directory):
                 ("v191Pwallroute", 0): [(27867, 14), (27868, 10)],
                 ("v192Pwallcenter", 2): [(27435, 14), (27436, 10)],
             }.get((directory.name, i), [])
-            if len(rows) != len(ms) or deviations != allowed:
+            if deviations != allowed:
                 raise ValueError(f"{directory} unexpected dispatch count {deviations[:8]}")
     return windows
 
