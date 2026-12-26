@@ -107,6 +107,7 @@ struct Recorder {
   dxvk::DxvkCsChunk chunk;
   auto AllocCsChunk()->dxvk::DxvkCsChunk* {assert(false);return nullptr;}
   void EmitCsChunk(dxvk::DxvkCsChunk*){assert(false);}
+  void cancelDistance4(){ assert(false); }
   Recorder* GetTypedContext(){return this;}
   void ConsiderFlush(GpuFlushType){assert(false);}
   dxvk::DxvkCsChunk* m_csChunk=&chunk;

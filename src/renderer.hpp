@@ -163,6 +163,7 @@ class Renderer {
         activeScopes.store(static_cast<uint32_t>(scopes.size()),std::memory_order_relaxed);
     }
 public:
+    const bool opt4=requested4x();
     Counters stats;
     std::atomic<bool> enabled{true}, particles{true};
 #ifdef NVR_LAB
@@ -180,7 +181,7 @@ public:
 
             try {
                 Particles sprite;
-                if(!sprite.prepare(model)) return;
+                if(!sprite.prepare(model,opt4)) return;
                 auto& program=sprite.model;
                 if(api.create(device,VK_NULL_HANDLE,1,&program,nullptr,&replacement)==VK_SUCCESS &&
                    replacement) {

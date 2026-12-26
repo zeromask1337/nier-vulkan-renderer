@@ -1,5 +1,6 @@
 #pragma once
 #include "material.hpp"
+#include "msaa.hpp"
 #ifndef NVR_REPLAY
 #include "shaders.hpp"
 #endif
@@ -53,25 +54,42 @@ struct Particles {
          "ceb64564efe40edcca990646a9c55ccd4489a6e17e5e9ae190f30fdfeb32e26c",
          VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,21,23},
     };
-    static const Effect* match(std::string_view fs,const VkShaderModuleCreateInfo& vs,
-                               const VkGraphicsPipelineCreateInfo& p){
+    // Two exact post-link aliases from surface::simplify(words,0,true).
+    // Only the bridge can establish t12 == t19. Never alias at this layer.
+    static constexpr Effect extended[]={
+        {effects[1].vs,"abd16ed83a5072879883d3c0ecc67833f567236202c5015f1a75c18b8de99ff7",
+         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,25,27},
+        {effects[1].vs,"f45ef52a6e697af7e7995679d9e68213d573dbdd154d401f8b27cea62b94f18f",
+         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,25,27},
+        {effects[1].vs,"8edb58cd5892472b6a626f5e66b6ac13a1577a6b03277525ced24137435daa3d",
+         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,25,27},
+    };
+    static int extension() {
         auto opt=std::getenv("NIER_PARTICLES_EXT");
-        if(opt && std::strcmp(opt,"1"))return nullptr;
+        return !opt || !std::strcmp(opt,"2") ? 2 : !std::strcmp(opt,"1") ? 1 : 0;
+    }
+    static const Effect* match(std::string_view fs,const VkShaderModuleCreateInfo& vs,
+                               const VkGraphicsPipelineCreateInfo& p,bool opt4){
+        const int mode=extension();
+        if(!mode)return nullptr;
         auto& b=*p.pColorBlendState->pAttachments;
         auto z=p.pDepthStencilState;
         auto m=p.pMultisampleState;
         auto r=static_cast<const VkPipelineRenderingCreateInfo*>(p.pNext);
         if(!z || z->depthWriteEnable || z->depthTestEnable || z->stencilTestEnable ||
            !m || m->pNext || m->alphaToCoverageEnable || m->alphaToOneEnable || m->sampleShadingEnable ||
-           m->rasterizationSamples!=VK_SAMPLE_COUNT_8_BIT || r->pNext ||
+           !nativeMsaa(m->rasterizationSamples,opt4) || r->pNext ||
            r->depthAttachmentFormat!=VK_FORMAT_D24_UNORM_S8_UINT ||
            r->stencilAttachmentFormat!=r->depthAttachmentFormat ||
            p.pColorBlendState->logicOpEnable || !b.blendEnable || b.colorBlendOp!=VK_BLEND_OP_ADD ||
            b.srcColorBlendFactor!=VK_BLEND_FACTOR_SRC_ALPHA ||
            b.dstColorBlendFactor!=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)return nullptr;
-        for(auto& e:effects)
-            if(e.fs==fs && p.pInputAssemblyState->topology==e.topology &&
-               digest(vs.pCode,vs.codeSize).data()==e.vs)return &e;
+        auto matches=[&](const Effect& e){
+            return e.fs==fs && p.pInputAssemblyState->topology==e.topology &&
+                   digest(vs.pCode,vs.codeSize).data()==e.vs;
+        };
+        for(auto& e:effects)if(matches(e))return &e;
+        if(mode==2)for(auto& e:extended)if(matches(e))return &e;
         return nullptr;
     }
     static std::vector<U> clip(const std::vector<U>& words,const Effect* effect=nullptr) {
@@ -97,7 +115,7 @@ struct Particles {
         U two=44,origin=39,one=41,position=25,tint=27;
         if(effect){
             position=effect->position;tint=effect->tint;
-            // All three use vec4 %6 and float %7. Factory lacks both
+            // These shaders use vec4 %6 and float %7. Factory lacks both
             // OpTypeBool and an FP32 zero. Allocate missing declarations.
             if(!boolean){boolean=id++;out.insert(out.end(),{(2u<<16)|20u,boolean});}
             origin=id++;one=id++;two=id++;
@@ -124,7 +142,7 @@ struct Particles {
     VkPipelineShaderStageCreateInfo stages[2]{};
     VkShaderModuleCreateInfo module{}, pixel{};
     std::vector<U> code;
-    bool prepare(const VkGraphicsPipelineCreateInfo& p) {
+    bool prepare(const VkGraphicsPipelineCreateInfo& p,bool opt4=requested4x()) {
         if(p.flags || p.renderPass || p.subpass || !p.layout || !p.pStages ||
            p.stageCount!=2 || !p.pInputAssemblyState ||
            !p.pColorBlendState || p.pColorBlendState->attachmentCount!=1 ||
@@ -161,7 +179,7 @@ struct Particles {
                        blend.colorBlendOp!=VK_BLEND_OP_ADD ||
                        digest(module.pCode,module.codeSize).data()!=vertex[1]) return false;
                 } else if(topology!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || !known(hash.data(),fragment)) {
-                    effect=match(hash.data(),module,p);
+                    effect=match(hash.data(),module,p,opt4);
                     if(!effect)return false;
                 }
 #ifndef NVR_REPLAY

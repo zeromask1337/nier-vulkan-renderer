@@ -54,7 +54,7 @@ inline bool filterPass(ScreenPass p) {
     return p==ScreenPass::fogH || p==ScreenPass::fogV;
 }
 
-inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned postMode=0) {
+inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned postMode=0,bool opt4=requested4x()) {
     constexpr auto none=ScreenPass::none;
     if(p.flags || p.renderPass || p.subpass || !p.layout || !p.pStages ||
        !p.pInputAssemblyState || p.pInputAssemblyState->topology!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
@@ -74,8 +74,9 @@ inline ScreenPass screenPass(const VkGraphicsPipelineCreateInfo& p,unsigned post
         return none;
     const auto samples=p.pMultisampleState->rasterizationSamples;
     const bool single=samples==VK_SAMPLE_COUNT_1_BIT;
+    if(mask && samples==VK_SAMPLE_COUNT_4_BIT && (r->pNext || p.pMultisampleState->pNext))return none;
     if(!single && (p.pMultisampleState->sampleShadingEnable ||
-        (samples!=VK_SAMPLE_COUNT_8_BIT && (mask ||
+        (!nativeMsaa(samples,opt4) && (mask ||
          (samples!=VK_SAMPLE_COUNT_2_BIT && samples!=VK_SAMPLE_COUNT_4_BIT)))))
         return none;
 
@@ -176,6 +177,7 @@ public:
     std::atomic<uint64_t> shadowBuilt{},shadowDraws{},shadowFallback{};
     std::atomic<bool> enabled{true};
     BilateralInputs inputs;
+    const bool opt4=requested4x();
     const bool motionDiscard=post::fastEnabled("NIER_MOTION_DISCARD");
     const CascadeMode cascadeMode;
     CascadeInputs cascade{inputs};
@@ -187,7 +189,7 @@ public:
     std::array<Counts,4> postStats{};
     ScreenPass identify(const VkGraphicsPipelineCreateInfo& p) const {
         // Explicit contour rendering uses the same starting shader as R50.
-        return screenPass(p,inputs.contour ? postMode&~post::lutBit : postMode);
+        return screenPass(p,inputs.contour ? postMode&~post::lutBit : postMode,opt4);
     }
     std::atomic<uint64_t> cascadeFastDraws{},cascadeSafe9Draws{},cascadeBaseDraws{},cascadeFastFallback{};
     std::array<std::atomic<uint64_t>,unsigned(CascadeMiss::count)> cascadeMiss{};
@@ -669,7 +671,8 @@ public:
             }
             if ((volume||fog) && compactFog && c.alternate.compact && viewports.count(cmd) &&
                 onGrid(viewports.at(cmd),fogGrid) && phase==unit(pass) && ready[0] && ready[1] && ready[2] && ready[3]) {
-                result={c.original,c.alternate.compact,Stream::other,true,fogGrid};
+                const bool reduce = pass == ScreenPass::volume || pass == ScreenPass::fogH;
+                result={c.original,c.alternate.compact,Stream::other,reduce,fogGrid};
                 ++phase;
                 ++compactPasses;
                 return;

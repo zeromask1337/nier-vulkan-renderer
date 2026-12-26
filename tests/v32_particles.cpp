@@ -41,7 +41,9 @@ int main(int argc,char** argv){
         auto rejected=[&]{Particles s;assert(!s.prepare(p));};
         unsetenv("NIER_PARTICLES_EXT");
         Particles defaults;assert(defaults.prepare(p));
-        for(auto opt:{"0","01","2",""}){setenv("NIER_PARTICLES_EXT",opt,1);rejected();}
+        for(auto opt:{"0","01","3",""}){setenv("NIER_PARTICLES_EXT",opt,1);rejected();}
+        setenv("NIER_PARTICLES_EXT","2",1);
+        Particles extended;assert(extended.prepare(p) && extended.code==defaults.code);
         setenv("NIER_PARTICLES_EXT","1",1);
         Particles s;assert(s.prepare(p) && s.code==defaults.code);
         assert(s.model.pStages[1].pNext==&m[1] && s.module.pCode==s.code.data());

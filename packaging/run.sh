@@ -23,9 +23,9 @@ fi
 if [[ ${SteamAppId:-} != 524220 ]]; then echo "Use with Steam AppID 524220 only." >&2; exit 2; fi
 if [[ $profile != msaa ]]; then
     if "$base/packaging/check-gpu"; then
-        export NIER_FSR="${NIER_FSR:-off}" NIER_FOG="${NIER_FOG:-full}" NIER_GEOMETRY_CACHE="${NIER_GEOMETRY_CACHE:-1}"
+        export NIER_FSR="${NIER_FSR:-off}" NIER_FOG="${NIER_FOG:-compact}" NIER_GEOMETRY_CACHE="${NIER_GEOMETRY_CACHE:-1}"
         export NIER_DISTANCE="${NIER_DISTANCE:-depth}"
-        echo 'NVR 3.2 Full selected' >&2
+        echo 'NVR 3.3 Full selected' >&2
         exec "$base/engine.sh" "$@"
     elif [[ $profile == full ]]; then
         echo 'NVR Full unavailable. Passing through the Steam command.' >&2
@@ -50,6 +50,6 @@ if (( ${#mods[@]} )) || [[ $(sha256sum -- "$exe" | cut -d' ' -f1) != 09854c2d45d
     echo 'NVR MSAA skipped due to game revision or conflicting local DLL.' >&2
     exec "$@"
 fi
-echo 'NVR 3.2 MSAA selected. Requires in-game MSAA and matching shaders.' >&2
+echo 'NVR 3.3 MSAA selected. Requires in-game MSAA and matching shaders.' >&2
 export NIER_TILES=0 NIER_SHORT_LOOP=0 NIER_SCENE=0
 exec "$base/bridge/shading/run.sh" "$@"

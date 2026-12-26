@@ -1,5 +1,7 @@
 #pragma once
 
+#include "nier_msaa.h"
+
 #include <cstdint>
 #include <string_view>
 #include <vulkan/vulkan_core.h>
@@ -31,7 +33,7 @@ namespace dxvk::nvr_sync {
   }
 
   template<typename Info>
-  uint32_t targetBit(const Info& i) {
+  uint32_t targetBit(const Info& i, bool opt4 = false) {
     if (i.type != VK_IMAGE_TYPE_2D || i.tiling != VK_IMAGE_TILING_OPTIMAL ||
         i.extent.depth != 1 || i.mipLevels != 1 || i.numLayers != 1 ||
         i.shared || i.transient || i.layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ||
@@ -47,7 +49,8 @@ namespace dxvk::nvr_sync {
     if (!(i.usage & (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)))
       return 0;
 
-    if (i.sampleCount == VK_SAMPLE_COUNT_8_BIT) {
+    if (nier_msaa::admitted(i.sampleCount, opt4) &&
+        (i.sampleCount == VK_SAMPLE_COUNT_8_BIT || (i.extent.width == 2560 && i.extent.height == 1440))) {
       switch (i.format) {
         case VK_FORMAT_D24_UNORM_S8_UINT: return 1;
         case VK_FORMAT_R32_SFLOAT: return 2;

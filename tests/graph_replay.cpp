@@ -88,6 +88,10 @@ struct Framebuffer {
     }
 };
 struct DxvkContext {
+    bool opt4() const {
+        auto mode = std::getenv("NIER_MSAA");
+        return mode && nier_msaa::requested(mode);
+    }
     struct Device {
         bool khrLoadStoreOpNone = true;
         struct { bool separateDepthStencilAttachmentAccess = true; } khrMaintenance7;
@@ -158,7 +162,7 @@ static void negatives() {
     for (unsigned mode=0; mode<9; ++mode) {
         DxvkContext ctx;
         auto& fb=ctx.m_state.om.framebufferInfo;
-        auto v=ctx.queue(VK_FORMAT_D24_UNORM_S8_UINT,8,2560,1440,mode==8?4:2);
+        auto v=ctx.queue(VK_FORMAT_D24_UNORM_S8_UINT,ctx.opt4()?4:8,2560,1440,mode==8?4:2);
         ctx.flushClears(true);
         assert(ctx.m_pendingClears.size()==1);
         fb.width=mode==0?2000:2560;
@@ -311,6 +315,7 @@ int main() {
             ++frames;
         } else if(op=="clear") {
             std::cin>>role>>id>>fmt>>samples>>width>>height;
+            if (ctx.opt4() && samples == 8) samples = 4;
             if (carry && role=="R01" && atlas) {
                 assert(ctx.nvrReplaceClear(atlas,1,0,{}));
                 views[id]=atlas;

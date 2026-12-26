@@ -132,12 +132,13 @@ VkResult buildGraphics(VkDevice d,VkPipelineCache c,uint32_t n,
                 const bool one=r26Ext==2 && single && nier::fixedSamples(*p) &&
                     *static_cast<const VkPipelineRenderingCreateInfo*>(p->pNext)->pColorAttachmentFormats==
                         VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-                const bool eight=ms && ms->rasterizationSamples==VK_SAMPLE_COUNT_8_BIT &&
-                    !ms->alphaToCoverageEnable && !ms->alphaToOneEnable &&
-                    (allowed || directReader(*p));
+                static const bool opt4=nier::option("NIER_MSAA",4)==4;
+                const bool multi=ms && !ms->alphaToCoverageEnable && !ms->alphaToOneEnable &&
+                    ((ms->rasterizationSamples==VK_SAMPLE_COUNT_8_BIT && (allowed || directReader(*p))) ||
+                     (opt4 && ms->rasterizationSamples==VK_SAMPLE_COUNT_4_BIT && allowed));
                 const auto ext=one?Ext::single:r26Ext && allowed?Ext::msaa:Ext::off;
                 const auto tier=[&]{
-                    if(!mask || !(eight || one))return false;
+                    if(!mask || !(multi || one))return false;
                     if(one && !reachOne){
                         auto candidate=v;
                         nier::reach::filter(candidate,2);

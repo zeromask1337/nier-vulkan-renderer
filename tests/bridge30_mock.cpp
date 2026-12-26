@@ -379,7 +379,161 @@ static void combined(const char* path){
 }
 
 #ifndef TEST_PAIRED
+#include "../d3d11/nier_surface.h"
+#include <fstream>
+namespace fog {
+namespace nier=dxvk::nier;
+namespace env { static std::string option; static auto getEnvVar(const char*){return option;} }
+struct D3D11ShaderType {enum {ePixel};};
+struct DxvkShader : RcObject {};
+struct DxvkImageView : RcObject {
+  unsigned sampleCount=1,layerCount=6,aspects=VK_IMAGE_ASPECT_COLOR_BIT,usage=VK_IMAGE_USAGE_SAMPLED_BIT;
+  VkFormat format=VK_FORMAT_R16G16B16A16_SFLOAT;
+  VkImageViewType viewType=VK_IMAGE_VIEW_TYPE_CUBE;
+  Image backing;
+  auto& info(){return *this;}
+  Image* image(){return &backing;}
+  Rc<DxvkImageView> GetImageView(){return this;}
+};
+struct DxvkSampler : RcObject {
+  struct {struct {bool compareEnable=false;} p;} u;
+  auto& key(){return *this;}
+  Rc<DxvkSampler> GetDXVKSampler(){return this;}
+};
+struct DxvkContext {
+  struct {struct {struct {Rc<DxvkShader> fs;} shaders;} gp;} m_state;
+  struct {Rc<DxvkImageView> imageView;} m_resources[20];
+  Rc<DxvkSampler> m_samplers[13];
+  Rc<DxvkShader> expected;
+  unsigned m_effectFogHits=0,m_effectFogMisses=0,binds=0,draws=0;
+  template<VkShaderStageFlagBits stage> void bindShader(Rc<DxvkShader>&& shader){
+    static_assert(stage==VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_state.gp.shaders.fs=std::move(shader);
+    ++binds;
+  }
+  void draw(int n,const VkDrawIndirectCommand*){assert(n==1 && m_state.gp.shaders.fs==expected);++draws;}
+  void drawIndexed(int n,const VkDrawIndexedIndirectCommand*){assert(n==1 && m_state.gp.shaders.fs==expected);++draws;}
+#include "fog_draw.inc"
+};
+struct Immediate {
+  DxvkContext cs;
+  struct PS {
+    bool effectFog=true;
+    Rc<DxvkShader> original=new DxvkShader,fogAlias=new DxvkShader;
+    auto GetShader()const{return original;}
+    PS* GetCommonShader(){return this;}
+  } ps;
+  struct {
+    PS* ps=nullptr;
+    struct {Rc<DxvkImageView> views[20];} srv[1];
+    struct {Rc<DxvkSampler> samplers[13];} samplers[1];
+    struct {bool predicateObject=false;} pr;
+  } m_state;
+  struct {bool queries=false;} m_depth;
+  std::function<void(DxvkContext*)> pending;
+  template<class F> void EmitCs(F draw){pending=draw;}
+  bool enabled(const char* value){
+    env::option=value;
+    bool m_effectFog=false;
+#include "fog_enabled.inc"
+    return m_effectFog;
+  }
+  template<class Cmd>
+#include "fog_gate.inc"
+};
+static void run(){
+  Immediate d;
+  for(auto value:{"","1","2","01","true","1 "})assert(d.enabled(value));
+  assert(!d.enabled("0"));
+  auto& cs=d.cs;
+  auto& s=d.m_state;
+  auto& shader=cs.m_state.gp.shaders.fs;
+  s.ps=&d.ps;
+  auto& v=s.srv[0].views;
+  auto& samp=s.samplers[0].samplers[12];
+  const VkDrawIndirectCommand plain{6,1,0,0};
+  const VkDrawIndexedIndirectCommand indexed{6,1,0,0,0};
+  d.ps.effectFog=false;
+  assert(!d.tryEffectFog(plain) && !d.pending);
+  d.ps.effectFog=true;
+  for(unsigned k=0;k<20;k++){
+    shader=d.ps.original;
+    d.ps.fogAlias=new DxvkShader;
+    d.m_depth.queries=s.pr.predicateObject=false;
+    v[12]=v[19]=new DxvkImageView;
+    samp=new DxvkSampler;
+    if(k==1)v[19]=new DxvkImageView; // Same underlying VkImage, distinct view object
+    if(k==2)v[12]=v[19]=nullptr;
+    if(k==3)samp=nullptr;
+    if(k==4)samp->u.p.compareEnable=true;
+    if(k==5)v[12]->viewType=VK_IMAGE_VIEW_TYPE_2D;
+    if(k==6)v[12]->format=VK_FORMAT_UNDEFINED;
+    if(k==7)d.m_depth.queries=true;
+    if(k==8)s.pr.predicateObject=true;
+    if(k==9)d.ps.fogAlias=nullptr;
+    if(k==10)v[12]->backing.sampleCount=4;
+    if(k==11)v[12]->usage=0;
+    if(k==12)v[12]->aspects=VK_IMAGE_ASPECT_DEPTH_BIT;
+    if(k==13)v[12]->layerCount=12;
+    if(k==19)v[12]->viewType=VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+    cs.m_resources[12].imageView=v[12];
+    cs.m_resources[19].imageView=v[19];
+    cs.m_samplers[12]=samp;
+    assert(k%2 ? d.tryEffectFog(indexed) : d.tryEffectFog(plain));
+    // Rebind after the immediate check. The queued command must revalidate.
+    if(k==14)cs.m_resources[19].imageView=new DxvkImageView;
+    if(k==15)cs.m_resources[12].imageView=nullptr;
+    if(k==16)cs.m_samplers[12]=new DxvkSampler;
+    if(k==17)v[12]->format=VK_FORMAT_R32_SFLOAT;
+    if(k==18)shader=new DxvkShader;
+    auto prior=shader;
+    cs.expected=k==0||k==19?d.ps.fogAlias:prior;
+    d.pending(&cs);
+    assert(shader==prior && cs.draws==k+1);
+  }
+  assert(cs.m_effectFogHits==2 && cs.m_effectFogMisses==18 && cs.binds==4);
+  puts("PASS effectFogAliasHits=2 effectFogAliasMisses=18 immediate and CS rebind, sampler, view, format and PS restore");
+}
+#include "fog_rewrite.inc"
+static void module(const char* in,const char* out){
+  std::ifstream file(in,std::ios::binary|std::ios::ate);
+  auto bytes=std::streamoff(file.tellg());
+  assert(bytes>20 && bytes%4==0);
+  std::vector<uint32_t> orig(size_t(bytes)/4);
+  file.seekg(0);assert(file.read(reinterpret_cast<char*>(orig.data()),bytes));
+  auto ref=orig,code=orig;
+  auto result=nier::surface::simplify(ref,0,true);
+  if(!out){assert(!result && !rewrite(code) && code==orig);return;}
+  assert(result==0x10000u && rewrite(code) && code==ref && code.size()==orig.size());
+  assert(!rewrite(ref) && code==ref);
+  size_t p=5;
+  while(p<orig.size() && orig[p]==code[p])p+=orig[p]>>16;
+  assert(p+5<=orig.size() && orig[p]==((5u<<16)|spv::OpImageSampleImplicitLod));
+  assert(code[p]==((4u<<16)|spv::OpCopyObject) && code[p+4]==((1u<<16)|spv::OpNop));
+  for(size_t i=0;i<orig.size();i++)if(i!=p && i!=p+3 && i!=p+4)assert(code[i]==orig[i]);
+  auto other=orig;
+  other[p+4]=0;assert(!rewrite(other)); // different direction
+  other=orig;
+  other[p]=(5u<<16)|spv::OpImageSampleExplicitLod;assert(!rewrite(other));
+  for(size_t i=5;i<p;i+=orig[i]>>16){
+    if((orig[i]&65535)==spv::OpSampledImage && orig[i+2]==orig[p+3]){
+      other=orig;
+      other[i+4]=0;assert(!rewrite(other)); // different sampler
+      other=orig;
+      other[i+1]=0;assert(!rewrite(other)); // incompatible type
+    }
+  }
+  std::ofstream output(out,std::ios::binary);
+  assert(output.write(reinterpret_cast<const char*>(code.data()),bytes));
+}
+}
+
 int main(int argc,char** argv){
+  if(argc>=3 && std::string(argv[1])=="--fog"){
+    fog::module(argv[2],argc==4?argv[3]:nullptr);
+    return 0;
+  }
+  fog::run();
   combined(argc>1?argv[1]:nullptr);
   WindSlot slot;
   DxvkCommandList commands;

@@ -1,4 +1,6 @@
 #include "nvr30.h"
+#include "nier_msaa.h"
+namespace nier_msaa = dxvk::nier_msaa;
 #include <cassert>
 #include <cstdio>
 #include <memory>
@@ -38,25 +40,27 @@ struct Buffer {
   unsigned char bytes[5696]{};
   auto readScene(unsigned,unsigned n){assert(n<=sizeof(bytes));return bytes;}
   auto GetCookie(){return id;}
-  auto cookie(){return id;}
-  auto nvrGeneration(){return scene.gen;}
+  auto cookie()const{return id;}
+  auto nvrGeneration()const{return scene.gen;}
   auto Desc(){return this;}
   struct Info {VkBuffer buffer;uint64_t offset,size;};
-  Info getSliceInfo(){return {reinterpret_cast<VkBuffer>(this),offset,size};}
-  auto length(){return 5696;}
-  auto buffer(){return this;}
+  Info getSliceInfo()const{return {reinterpret_cast<VkBuffer>(reinterpret_cast<uintptr_t>(this)),offset,size};}
+  auto length()const{return 5696;}
+  auto buffer()const{return this;}
 };
 struct Slot {unsigned query=0;Buffer storage;Buffer* data=&storage;};
 struct DxvkContext {
+  bool optIn=false;
+  bool opt4() const {return optIn;}
   struct {
-    bool test(DxvkContextFlag f){return f==DxvkContextFlag::GpRenderPassBound;}
+    bool test(DxvkContextFlag f)const{return f==DxvkContextFlag::GpRenderPassBound;}
   } m_flags;
   struct {
     struct {struct {struct {Image* view=nullptr;} color[8],depth;} renderTargets;} om;
     struct {
       struct {bool tcs=false,tes=false,gs=false;Rc<DxvkShader> vs,fs;} shaders;
       struct {
-        struct {bool enableAlphaToCoverage()const{return false;} unsigned sampleMask()const{return 255;}} ms;
+        struct {bool enableAlphaToCoverage()const{return false;} unsigned mask=255; unsigned sampleMask()const{return mask;}} ms;
         struct {bool feedbackLoop()const{return false;}} om;
         struct {
           auto conservativeMode()const{return VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT;}
@@ -84,6 +88,8 @@ struct DxvkContext {
   } m_state;
   struct {Image* depth=nullptr;bool read=false;} m_distance;
   Buffer m_uniformBuffers[12];
+  uint64_t m_passEpoch=1;
+#include "seed_identity.inc"
   Slot slot;
   struct {
     Slot* slot=nullptr;bool seen=false;Image* image=nullptr;nvr30::WindBook book;
@@ -146,7 +152,7 @@ struct Immediate {
     } ia;
     struct {struct {Buffer* buffer=nullptr;unsigned constantOffset=0,constantBound=356;} buffers[12];} cbv[1];
   } m_state;
-  template<class T> void EmitCs(T cmd){cmd(&ctx);}
+  template<bool... Options,class T> void EmitCs(T cmd){cmd(&ctx);}
 #include "gate.inc"
   void role(bool lit) {
     auto& s=m_state;
@@ -204,11 +210,36 @@ struct Weld {
   }
 };
 int main(int argc,char** argv){
+  for(unsigned n:{1u,2u,4u,8u})for(bool opt:{false,true})for(unsigned mask:{15u,255u,~0u}){
+    DxvkContext c;
+    Image z;
+    z.sampleCount=n;
+    c.optIn=opt;
+    c.m_state.om.renderTargets.depth.view=c.m_distance.depth=&z;
+    c.m_state.gp.shaders.vs=std::make_shared<DxvkShader>();
+    c.m_state.gp.shaders.vs->name="vs.eac4ef0e3d9c5ac08bd55608bdfaf880";
+    c.m_state.gp.state.ms.mask=mask;
+    nvr30::Token token{};
+    token.cameraSlot=0;token.objectSlot=2;
+    auto id=c.seedIdentity(token);
+    assert(bool(id.depth)==(n==8 || (opt && n==4)));
+    if(!id.depth)continue;
+    assert(id.mask==mask && id.depth==z.handle() && id.epoch==1);
+    ++c.m_passEpoch;
+    assert(c.seedIdentity(token).epoch!=id.epoch);
+    c.m_distance.read=true;
+    assert(!c.seedIdentity(token).depth);
+  }
+  puts("PASS 24 seed identity cases, raw masks, depth handles, pre-read and pass epochs");
   VkDrawIndexedIndirectCommand draw={8394,89,0,0,0};
-  for(unsigned v:{2u,6u,10u})for(unsigned f=0;f<=6;f++){
+  for(unsigned samples:{4u,8u}) for(unsigned mask:{15u,255u,~0u,14u,127u})
+  for(bool opt:{false,true}) for(unsigned v:{2u,6u,10u})for(unsigned f=0;f<=9;f++){
     Immediate d;
     auto& c=d.ctx;
     Image z,color;color.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    z.sampleCount=color.sampleCount=samples;
+    c.optIn=opt;
+    c.m_state.gp.state.ms.mask=mask;
     c.state.slot=&c.slot;
     c.m_state.om.renderTargets.depth.view=c.m_distance.depth=&z;
     d.role(false);
@@ -221,6 +252,10 @@ int main(int argc,char** argv){
       assert(std::fgetc(fp)==EOF);std::fclose(fp);
     }
     assert(d.tryWind(draw,0));
+    if ((samples==4 && !opt) || (mask & (samples==4?15u:255u))!=(samples==4?15u:255u)) {
+      assert(!c.direct && c.failed && c.normal==1);
+      continue;
+    }
     assert(c.state.issued==1 && c.state.book.pending && c.direct==1 && !c.failed);
     c.state.book.copied=f!=1;
     c.m_state.om.renderTargets.color[0].view=&color;
@@ -230,6 +265,9 @@ int main(int argc,char** argv){
     if(f==4)c.m_state.dyn.cullMode++;
     if(f==5)c.m_state.vi.vertexBuffers[1].scene.gen++;
     if(f==6)c.m_state.dyn.depthStencilState.write=true;
+    if(f==7)color.sampleCount=samples==4?8:4;
+    if(f==8)c.m_state.gp.state.ms.mask&=~1u;
+    if(f==9)c.m_state.gp.state.ms.mask^=1u<<12; // Raw mask identity must survive.
     assert(d.tryWind(draw,v));
     assert(c.m_state.gp.shaders.fs==d.m_state.ps);
     assert(c.indirect==!f && c.state.used==!f && c.normal==bool(f) && c.failed==bool(f));
@@ -240,5 +278,5 @@ int main(int argc,char** argv){
   w.execute(d+1,1);assert(!w.binds && !w.calls);
   w.batch.add(d+1);
   w.execute(d,3);assert(w.binds==4 && w.calls==1);
-  puts("PASS extracted tryWind and windDraw E3226 -> E7490, fast/surface/cube, cmdDrawIndexedIndirect and 18 negative cases, extracted weld zero binds on skip and one compact batch");
+  puts("PASS extracted tryWind and windDraw E3226 -> E7490, fast/surface/cube, cmdDrawIndexedIndirect and 600 sample, mask, identity and fallback cases, extracted weld zero binds on skip and one compact batch");
 }

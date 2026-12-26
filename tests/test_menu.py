@@ -19,6 +19,34 @@ class Screen(unittest.TestCase):
     def setUp(self):
         self.binary = (BRIDGE / "bin/screen.bin").read_bytes()
 
+    def test_full_launch_options(self):
+        # Both entry points terminate in a stub. Never run the device probe.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "packaging").mkdir()
+            (root / "bridge").mkdir()
+            scripts = {
+                "run.sh": (PROJECT / "packaging/run.sh").read_text(),
+                "engine.sh": (PROJECT / "run.sh").read_text(),
+                "packaging/check-gpu": "#!/bin/bash\nexit 0\n",
+                "bridge/run.sh": '#!/bin/bash\necho "$NIER_FOG ${NIER_PARTICLES_EXT-unset} '
+                                 '${NIER_EFFECT_FOG_ALIAS-unset} ${NIER_MSAA-unset}"\n',
+            }
+            for name, script in scripts.items():
+                (root / name).write_text(script)
+                (root / name).chmod(0o700)
+            env = dict(PATH=os.environ["PATH"], SteamAppId="524220", NIER_PROFILE="full")
+            for wrapper in ("run.sh", "engine.sh"):
+                def launch(**options):
+                    return subprocess.run([root / wrapper, "--mock"], env=env | options,
+                                          capture_output=True, text=True)
+                self.assertEqual(launch().stdout.strip(), "compact unset unset unset")
+                for fog in ("compact", "full", "half"):
+                    forwarded = launch(NIER_FOG=fog, NIER_PARTICLES_EXT="1",
+                                       NIER_EFFECT_FOG_ALIAS="0", NIER_MSAA="4")
+                    self.assertEqual(forwarded.stdout.strip(), f"{fog} 1 0 4")
+                self.assertEqual(launch(NIER_FOG="invalid").returncode, 2)
+
     def test_build(self):
         with tempfile.TemporaryDirectory() as tmp:
             obj, code = Path(tmp) / "screen.o", Path(tmp) / "screen.bin"

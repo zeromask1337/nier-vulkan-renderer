@@ -1,5 +1,7 @@
 // Device-free recorder for the production atlas consumer, draw and resolve paths.
 #include "nvr30.h"
+#include "nier_msaa.h"
+namespace nier_msaa = dxvk::nier_msaa;
 #include "../util/rc/util_rc.h"
 #include "../util/rc/util_rc_ptr.h"
 #include <cassert>
@@ -83,7 +85,8 @@ auto convertStencilOp(VkStencilOpState op,bool) { return op; }
 struct Shader { std::string name; auto debugName() const { return name; } };
 struct Pipeline {
   bool enableAlphaToCoverage() const { return false; }
-  int sampleMask() const { return 255; }
+  unsigned mask=255;
+  unsigned sampleMask() const { return mask; }
   bool blendEnable() const { return false; }
   int colorWriteMask() const { return 15; }
   bool enableLogicOp() const { return false; }
@@ -101,6 +104,7 @@ struct DxvkResourceAccess {
   bool discard;
 };
 struct Context {
+  bool optIn=false;
 #include "filter_state.inc"
 #include "shadow.inc"
   static constexpr unsigned MaxNumRenderTargets=8;
@@ -276,6 +280,8 @@ struct Context {
   }
 };
 
+bool Context::opt4() const { return optIn; }
+
 int main() {
   for (auto value:{"","0","01","1"}) {
     env::option=value;
@@ -313,5 +319,27 @@ int main() {
       assert(!c.m_shadowSeamlessHits && !c.m_stencilOne && !c.m_nierShadowDirect);
     }
   }
+  for (auto samples:{4u,8u}) for (bool opt:{false,true}) for (unsigned mask:{15u,255u,14u,127u,~0u}) {
+    Context c;
+    c.optIn=opt;
+    c.src->info().sampleCount=c.ds->info().sampleCount=samples;
+    c.m_state.gp.state.ms.mask=mask;
+    if (samples==4 ? opt && (mask&15)==15 : (mask&255)==255) {
+      for (int i=0; i<10; ++i) c.frame(true);
+    } else {
+      VkDrawIndirectCommand d={4,1,0,0};
+      c.draw(1,&d,true);
+      assert(c.fallback==1 && !c.m_nierShadowDirect && !c.m_stencilOne);
+    }
+  }
+  for (bool swap : {false,true}) {
+    Context c;
+    c.optIn=true;
+    (swap ? c.ds : c.src)->info().sampleCount=4;
+    VkDrawIndirectCommand d={4,1,0,0};
+    c.draw(1,&d,true);
+    assert(c.fallback==1 && !c.m_nierShadowDirect && !c.m_stencilOne);
+  }
+  puts("PASS shadow 20 count/opt/mask combinations and both mixed-count rejections");
   puts("PASS 40 fallbacks, slice 2, join 2, seed/wind 1, deferred stencil and telemetry");
 }

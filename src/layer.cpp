@@ -269,7 +269,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         auto target=classify(info[i]);
 #ifdef NVR_LAB
         auto& p=info[i];
-        if(p.pMultisampleState && p.pMultisampleState->rasterizationSamples==8 && p.stageCount==2 &&
+        if(p.pMultisampleState && nativeMsaa(p.pMultisampleState->rasterizationSamples,v->backend->opt4) && p.stageCount==2 &&
            p.pStages && p.pStages[1].pNext) {
             auto* m=static_cast<const VkShaderModuleCreateInfo*>(p.pStages[1].pNext);
             if(m->sType==VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO && m->pCode &&
@@ -771,6 +771,23 @@ bool supported(Instance parent,VkPhysicalDevice gpu,bool& quad) {
     auto& p=info.properties;
     return nier_compat::supported(p,fp.shaderSignedZeroInfNanPreserveFloat32);
 }
+void configureFog(Motion& motion,bool viewport) {
+    const auto grid=dxvk::nvr_fsr::mode;
+    const bool allowFog=!grid || dxvk::nvr_fsr::enabled("NIER_FSR_FOG");
+    motion.inputs.menu=allowFog && dxvk::nvr_fsr::menu;
+    if(grid && allowFog){
+        motion.inputs.renderWidth=grid.w;
+        motion.inputs.renderHeight=grid.h;
+    }
+    const char* fog=std::getenv("NIER_FOG");
+    const char* scene=std::getenv("NIER_SCENE");
+    const char* filters=std::getenv("NIER_FILTERS");
+    motion.halfFog=!grid && fog && !std::strcmp(fog,"half") &&
+        scene && !std::strcmp(scene,"1") && filters && !std::strcmp(filters,"2");
+    motion.compactFog=allowFog && (!fog || !std::strcmp(fog,"compact")) &&
+        viewport && scene && !std::strcmp(scene,"1") &&
+        filters && !std::strcmp(filters,"2");
+}
 VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* info,
         const VkAllocationCallbacks* alloc,VkDevice* out) {
     auto* l=chain<VkLayerDeviceCreateInfo>(info->pNext,VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO);
@@ -809,21 +826,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
                 if(v->motion && quad && v->CreateImage && v->CreateImageView && v->DestroyImage && v->DestroyImageView)
                     v->motion->inputs.supported=true;
                 if(v->motion && v->motion->inputs.supported){
-                    const auto grid=dxvk::nvr_fsr::mode;
-                    const bool allowFog=!grid || dxvk::nvr_fsr::enabled("NIER_FSR_FOG");
-                    v->motion->inputs.menu=allowFog && dxvk::nvr_fsr::menu;
-                    if(grid && allowFog){
-                        v->motion->inputs.renderWidth=grid.w;
-                        v->motion->inputs.renderHeight=grid.h;
-                    }
-                    const char* fog=std::getenv("NIER_FOG");
-                    const char* scene=std::getenv("NIER_SCENE");
-                    const char* filters=std::getenv("NIER_FILTERS");
-                    v->motion->halfFog=!grid && fog && !std::strcmp(fog,"half") &&
-                        scene && !std::strcmp(scene,"1") && filters && !std::strcmp(filters,"2");
-                    v->motion->compactFog=allowFog && fog && !std::strcmp(fog,"compact") &&
-                        v->CmdSetViewportWithCount && scene && !std::strcmp(scene,"1") &&
-                        filters && !std::strcmp(filters,"2");
+                    configureFog(*v->motion,v->CmdSetViewportWithCount);
                     const char* edge=std::getenv("NIER_CONTOUR");
                     v->motion->inputs.contour=edge && std::strcmp(edge,"1")==0;
                 }

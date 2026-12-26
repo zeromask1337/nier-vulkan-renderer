@@ -30,7 +30,7 @@ void main() {
         ivec2 at=bound(low+corner);
         vec2 spatial=mix(1.0-fraction,fraction,bvec2(corner));
         float w=spatial.x*spatial.y/(abs(distanceAt(at*2)-guide)+1e-22);
-        sum=fma(value(at),vec3(w),sum);
+        sum=fma(value(at*2),vec3(w),sum);
         norm+=w;
     }
     result=vec4(sum/norm,1);
@@ -46,6 +46,7 @@ void main() {
 #ifdef FOG_COMPACT_H
     const ivec2 dir=ivec2(1,0);
 #else
+    p >>= 1;
     const ivec2 dir=ivec2(0,1);
 #endif
     float guide=distanceAt(2*p);

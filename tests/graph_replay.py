@@ -112,4 +112,7 @@ with tempfile.TemporaryDirectory() as work:
         if mode is not None:
             env["NIER_FOLD_CLEARS"] = mode
         print("NIER_FOLD_CLEARS", mode or "unset", flush=True)
-        subprocess.run([tmp/"replay"], input="\n".join(events)+"\n", text=True, env=env, check=True)
+        for samples in ("0", "4"):
+            env["NIER_MSAA"] = samples
+            print("NIER_MSAA", samples, flush=True)
+            subprocess.run([tmp/"replay"], input="\n".join(events)+"\n", text=True, env=env, check=True)

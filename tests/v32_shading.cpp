@@ -107,6 +107,8 @@ int main(int argc,char** argv){
         }
         if(row.input[0]=='2')structural(p,c);
     }
+    const char* msaa=std::getenv("NIER_MSAA");
+    const bool opt4=msaa && !std::strcmp(msaa,"4");
     shadingExt=0;
     using namespace nier::r26;
     unsigned zone=0;
@@ -155,8 +157,16 @@ int main(int argc,char** argv){
             coarseMode=1;r26Ext=2;
             auto before=r26ExtHits.load();
             p.ms.alphaToCoverageEnable=true;p.run(c,samples);p.ms.alphaToCoverageEnable=false;
-            p.run(c,VK_SAMPLE_COUNT_2_BIT);p.run(c,VK_SAMPLE_COUNT_4_BIT);
+            p.run(c,VK_SAMPLE_COUNT_2_BIT);
             assert(r26ExtHits==before);
+            if(!one){
+                auto four=p.run(c,VK_SAMPLE_COUNT_4_BIT);
+                assert(r26ExtHits==before+opt4);
+                auto eight=p.run(c,VK_SAMPLE_COUNT_8_BIT);
+                assert(r26ExtHits==before+opt4+1 && (four==eight)==opt4);
+                p.ms.alphaToOneEnable=true;p.run(c,VK_SAMPLE_COUNT_4_BIT);p.ms.alphaToOneEnable=false;
+                assert(r26ExtHits==before+opt4+1);
+            }
         }
     }
     for(auto& m:singles){
@@ -168,5 +178,6 @@ int main(int argc,char** argv){
             save(out/(std::string(m.sha)+"-"+std::to_string(bits)+".spv"),fast);
         }
     }
+    printf("PASS R26 opt4=%d, five zones and 8x control\n",int(opt4));
     printf("PASS shadingExtConverted=%u r26ExtHits=%u\n",shadingExtConverted.load(),r26ExtHits.load());
 }

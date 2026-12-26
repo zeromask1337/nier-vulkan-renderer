@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 # Keep the original post shader fixtures byte-exact. ao_v3 tests all modes separately.
 export NIER_AO_V3=0 NIER_AO_TAPS=0
 export NIER_SHADING_EXT=0 NIER_R26_EXT=0 NIER_PARTICLES_EXT=0 NIER_FSR_OPTS=0
+unset NIER_MSAA NIER_FOG NIER_EFFECT_FOG_ALIAS
 python3 -B tests/test_route.py
 python3 -B tests/test_analysis.py
 python3 -B tests/test_menu.py
@@ -131,16 +132,24 @@ if [[ -n ${NVR_TEST_V32:-} ]]; then
         SteamAppId=524220 NIER_SCENE=1 NVR_SCREEN_MENU=1 NIER_FSR_ATTENUATION=1 \
             "$temp/$test" "$NVR_TEST_V32" "$temp/new"
     done
+    SteamAppId=524220 NIER_SCENE=1 NVR_SCREEN_MENU=1 NIER_FSR_ATTENUATION=1 NIER_MSAA=4 \
+        "$temp/v32_shading" "$NVR_TEST_V32" "$temp/new"
     if [[ -x "$temp/r26_probe" ]]; then
         "$temp/r26_probe" "$temp/new" "$temp/new" "$temp/new" zones
     fi
     if [[ -x "$temp/r26_light" ]]; then
         "$temp/r26_light" "$temp/new" "$temp/new" "$NVR_TEST_SLOTS/light21/private" zones
     fi
-    for binary in "$temp/new"/*.spv; do
-        spirv-val --target-env vulkan1.3 --scalar-block-layout "$binary"
-        if [[ $(od -An -tu4 -j4 -N4 "$binary") -le 66816 ]]; then
-            spirv-val --target-env vulkan1.2 --scalar-block-layout "$binary"
-        fi
-    done
+fi
+
+# Optional v3.3 fixtures are linked modules named by SHA-256.
+mkdir "$temp/v33"
+for test in v33_effects v33_fog; do
+    echo "Testing $test"
+    "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
+    "$temp/$test" "${NVR_TEST_V33:-}" "$temp/v33"
+done
+python3 -B tests/validate_spv.py "$temp"
+if [[ -n ${NVR_TEST_SAVE_SPV:-} ]]; then
+    (cd "$temp"; find . -name '*.spv' -exec cp --parents -t "$NVR_TEST_SAVE_SPV" -- {} +)
 fi

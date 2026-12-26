@@ -1,0 +1,852 @@
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -30,6 +30,8 @@
+       if (nier_compat::supported(Device->properties()) &&
+           env::getEnvVar("SteamAppId")=="524220" &&
+           env::getExeName()=="NieRAutomata.exe" && env::getEnvVar("NIER_SCENE")=="1") {
++        m_camera4 = nier_msaa::requested(env::getEnvVar("NIER_MSAA")) && env::getEnvVar("NIER_DISTANCE") != "color";
++        m_effectFog = env::getEnvVar("NIER_EFFECT_FOG_ALIAS") != "0";
+         m_depth.geometry=2;
+         m_depth.mode=2;
+         m_shadow.mode=1;
+@@ -499,0 +502,5 @@
++    if constexpr (!IsDeferred) {
++      if (m_camera4 && view->info().format == VK_FORMAT_R32_SFLOAT &&
++          view->image()->info().sampleCount == 4 && m_device->nierMsaa4())
++        m_white4 = color.color.float32[0] == 1.0f ? view->image() : nullptr;
++    }
+@@ -972,0 +980,19 @@
++      if constexpr (!IsDeferred) {
++        if (unlikely(bool(m_r07))) {
++          auto plan = std::move(m_r07);
++          const bool full = plan->color == srcTextureInfo->GetImage() && m_device->nierMsaa4() &&
++            format == VK_FORMAT_R32_SFLOAT && srcFormatInfo.Format == format && dstFormatInfo.Format == format &&
++            !DstSubresource && !SrcSubresource && srcDesc.SampleDesc.Count == 4 && dstDesc.SampleDesc.Count == 1 &&
++            srcDesc.Width == 2560 && srcDesc.Height == 1440 && dstDesc.Width == 2560 && dstDesc.Height == 1440 &&
++            srcDesc.ArraySize == 1 && dstDesc.ArraySize == 1 && srcDesc.MipLevels == 1 && dstDesc.MipLevels == 1 &&
++            srcDesc.Usage == D3D11_USAGE_DEFAULT && dstDesc.Usage == D3D11_USAGE_DEFAULT &&
++            !srcDesc.CPUAccessFlags && !dstDesc.CPUAccessFlags && !srcDesc.MiscFlags && !dstDesc.MiscFlags &&
++            (srcDesc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
++            !(srcDesc.BindFlags & ~(D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)) &&
++            !(dstDesc.BindFlags & ~(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET)) &&
++            !m_depth.queries && !m_state.pr.predicateObject && !nierBound(pDstResource);
++          if (full) plan->dst = dstTextureInfo->GetImage();
++          plan->ready.finish(full);
++        }
++      }
++
+@@ -3797,7 +3823,7 @@
+         if (shape==(wet?10u:5u) && om.dsv && !m_fx.step && projectSkin(cmd)) {
+           ++m_fx.subjects;
+           // The scissor makes the skinning bounds a hard write limit for the resolve tracker.
+-          if (m_region && info.sampleCount==VK_SAMPLE_COUNT_8_BIT) {
++          if (m_region && nier_msaa::admitted(info.sampleCount, m_device->nierMsaa4())) {
+             auto box=m_fx.screen.expanded(24,24);
+             if (box.width<w || box.height<h) {
+               EmitCs([cmd,box](DxvkContext* ctx) {
+@@ -3891,7 +3917,33 @@
+   template<typename ContextType>
++  template<typename Cmd>
++  bool D3D11CommonContext<ContextType>::tryEffectFog(const Cmd& draw) {
++    constexpr auto stage = D3D11ShaderType::ePixel;
++    const auto* ps = m_state.ps ? m_state.ps->GetCommonShader() : nullptr;
++    if (likely(!ps || !ps->effectFog)) return false;
++
++    const auto& srv = m_state.srv[stage].views;
++    const auto& s12 = m_state.samplers[stage].samplers[12];
++    Rc<DxvkImageView> view;
++    Rc<DxvkSampler> sampler;
++    if (ps->fogAlias && srv[12] && srv[19] && s12 && !m_depth.queries && !m_state.pr.predicateObject) {
++      view = srv[12]->GetImageView();
++      if (view && view == srv[19]->GetImageView())
++        sampler = s12->GetDXVKSampler();
++    }
++    const auto format = view ? view->info().format : VK_FORMAT_UNDEFINED;
++    EmitCs([draw, original = ps->GetShader(), alias = ps->fogAlias, view, sampler, format](DxvkContext* ctx) {
++      ctx->drawEffectFog(draw, original, alias, view, sampler, format);
++    });
++    return true;
++  }
++
++
++  template<typename ContextType>
+   void D3D11CommonContext<ContextType>::BatchDraw(
+     const VkDrawIndirectCommand&            draw) {
+     if (unlikely(HasDirtyGraphicsBindings()))
+       ApplyDirtyGraphicsBindings();
+     if constexpr (!IsDeferred)
++      if (unlikely(m_effectFog) && tryEffectFog(draw)) return;
++    if constexpr (!IsDeferred)
+       if (m_bounded && limitEffect(draw,draw.vertexCount,false)) return;
+@@ -4387,7 +4439,7 @@
+         if (m_seed && s.vs->GetCommonShader()->seedRole==1 && info.format==VK_FORMAT_R32_SFLOAT &&
+             cmd.instanceCount==1 && cmd.indexCount<=14400) {
+           m_seedCandidate=mvp.seedCandidate(*b);
+-          if (m_seedExt && !m_seedCandidate && info.sampleCount==VK_SAMPLE_COUNT_8_BIT)
++          if (m_seedExt && !m_seedCandidate && nier_msaa::admitted(info.sampleCount, m_device->nierMsaa4()))
+             m_secondaryDistance=nier::secondaryDistance(mvp,*b,cmd.indexCount);
+         }
+         return false;
+@@ -4478,7 +4530,7 @@
+       if (m_seedOnce) batch->winners.reset(new (std::nothrow) nvr30::SeedBatch);
+       if (!m_seedBatches) FlushCsChunk();
+       ++m_seedBatches;
+-      EmitCs([batch](DxvkContext* ctx){ batch->run(ctx); });
++      EmitCs<true,false,false,true>([batch](DxvkContext* ctx){ batch->run(ctx); });
+       m_prefix=std::move(batch);
+     }
+     typename DepthPrefix::Draw* placed=nullptr;
+@@ -4768,7 +4820,7 @@
+     if (!lit && !(vs->GetName()=="vs.650f14a9a14b0a0759e2586ef72a2c99" && ps->seedRole==3)) return false;
+     unsigned role=lit?2:1;
+     auto reject=[&](uint64_t reason) {
+-      EmitCs([role,reason](DxvkContext* ctx){ctx->windReject(role,reason);});
++      EmitCs<true,false,false,true>([role,reason](DxvkContext* ctx){ctx->windReject(role,reason);});
+       return false;
+     };
+     auto& ia=s.ia;
+@@ -4805,7 +4857,7 @@
+       off+=sizes[j];
+     }
+     for (auto cookie:key->cookies) if (!cookie) return reject(8);
+-    EmitCs([key,role,shader=variant?nvr30::litShader(*ps,variant):nullptr](DxvkContext* ctx) {
++    EmitCs<true,false,false,true>([key,role,shader=variant?nvr30::litShader(*ps,variant):nullptr](DxvkContext* ctx) {
+       ctx->windDraw(*key,role,shader);
+     });
+     return true;
+@@ -4814,2 +4866,37 @@
+   template<typename ContextType>
++  void D3D11CommonContext<ContextType>::recordDistance4() {
++    const auto& s = m_state;
++    const auto& color = s.om.rtvs[0];
++    const auto& depth = s.om.dsv;
++    if (m_r07) {
++      if (!color || !depth || color->GetImageViewPtr()->image() != m_r07->color ||
++          depth->GetImageViewPtr()->image() != m_r07->depth || m_depth.queries || s.pr.predicateObject)
++        cancelDistance4();
++      return;
++    }
++    if (!color || color->GetImageViewPtr()->image() != m_white4) return;
++    auto white = std::move(m_white4);
++    if (!depth || m_depth.queries || s.pr.predicateObject || !m_device->nierMsaa4() ||
++        !DxvkContext::nierTrackQueue.load(std::memory_order_relaxed)) return;
++    auto z = depth->GetImageView();
++    if (z->info().format != VK_FORMAT_D24_UNORM_S8_UINT || z->image()->info().sampleCount != 4 ||
++        !(z->image()->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return;
++    for (size_t j = 1; j < s.om.rtvs.size(); ++j)
++      if (s.om.rtvs[j]) return;
++    try {
++      auto plan = std::make_shared<Distance4Ticket>();
++      plan->color = std::move(white);
++      plan->depth = z->image();
++      EmitCs([plan](DxvkContext* ctx) {
++        // Bounded wait. A timeout, synchronization, query, copy, discard or
++        // incomplete pass leaves the original draws and color resolve intact.
++        if (plan->ready.take(1500u) == nier::DepthTicket::Action::Skip)
++          ctx->planDistance4(plan->color, plan->depth, plan->dst);
++      });
++      m_r07 = std::move(plan);
++    } catch (const std::bad_alloc&) { }
++  }
++
++
++  template<typename ContextType>
+   void D3D11CommonContext<ContextType>::BatchDrawIndexed(
+@@ -4884,6 +4971,10 @@
+     if (unlikely(HasDirtyGraphicsBindings()))
+       ApplyDirtyGraphicsBindings();
+     if constexpr (!IsDeferred)
++      if (unlikely(m_effectFog) && tryEffectFog(draw)) return;
++    if constexpr (!IsDeferred)
++      if (unlikely(m_white4 || m_r07)) recordDistance4();
++    if constexpr (!IsDeferred)
+       if (m_bounded && limitEffect(draw,draw.indexCount,true)) return;
+     if constexpr (!IsDeferred)
+       if (m_present && nierQuad(draw)) return;
+@@ -5104,0 +5196,6 @@
++    if constexpr (!IsDeferred) {
++      if (unlikely(bool(m_r07)) && attachments.color[0].view &&
++          attachments.color[0].view->image() == m_r07->color)
++        cancelDistance4();
++    }
++
+@@ -5429,6 +5526,10 @@
+           D3D11ShaderType                   ShaderStage,
+           UINT                              Slot,
+           D3D11ShaderResourceView*          pResource) {
++    if (unlikely(bool(m_r07)) && pResource && pResource->GetResourceType() != D3D11_RESOURCE_DIMENSION_BUFFER) {
++      auto view = pResource->GetImageView();
++      if (view && (view->image() == m_r07->color || view->image() == m_r07->depth)) cancelDistance4();
++    }
+     if (pResource && m_shadow.pending && pResource->GetViewInfo().pResource == m_shadowTarget) {
+       if (m_atlasTrace && (++m_atlasSrv<=4 || !(m_atlasSrv%600)))
+         Logger::info(str::format("atlasFirstSrv=",m_atlasSrv," frame=",m_depth.frame,
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -892,0 +893,17 @@
++    // A previous resolve is not permission to discard the next camera RT.
++    // Publish the current destination only on an uninterrupted full resolve.
++    struct Distance4Ticket {
++      Rc<DxvkImage> color, depth, dst;
++      nier::DepthTicket ready;
++    };
++    bool m_camera4 = false, m_effectFog = false;
++    Rc<DxvkImage> m_white4;
++    std::shared_ptr<Distance4Ticket> m_r07;
++    void cancelDistance4() {
++      if (unlikely(bool(m_r07))) {
++        m_r07->ready.finish(false);
++        m_r07.reset();
++      }
++    }
++    void recordDistance4();
++
+@@ -956,6 +973,8 @@
+       if (prefix && m_csChunk.operator->() == chunk)
+         m_prefix=std::move(prefix);
+     }
++    template<typename Cmd>
++    bool tryEffectFog(const Cmd& draw);
+     bool m_region=false;
+     struct Effect {
+       nier::Screen screen;
+@@ -1446,2 +1465,5 @@
+-    template<bool AllowFlush = true, bool IndependentOfLinearDepth = false, bool StateOnly = false, typename Cmd>
++    template<bool AllowFlush = true, bool IndependentOfLinearDepth = false, bool StateOnly = false,
++             bool CameraSafe = false, typename Cmd>
+     void EmitCs(Cmd&& command) {
++      if constexpr (!IsDeferred && !StateOnly && !CameraSafe)
++        cancelDistance4();
+@@ -1475,4 +1497,7 @@
+     template<typename M, bool AllowFlush = true, typename Cmd>
+     void EmitCsCmd(D3D11CmdType type, size_t count, Cmd&& command) {
++      if constexpr (!IsDeferred && !std::is_same_v<M, VkDrawIndexedIndirectCommand> &&
++                    !std::is_same_v<M, DxvkVertexInput> && !std::is_same_v<M, DxvkViewport>)
++        cancelDistance4();
+       if constexpr (!std::is_same_v<M,DxvkVertexInput> && !std::is_same_v<M,DxvkViewport>)
+         m_sceneCopy.reset();
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -248,0 +249,2 @@
++    cancelDistance4();
++    m_white4 = nullptr;
+@@ -393 +395 @@
+-      EmitCs([
++      EmitCs<true,false,false,true>([
+@@ -899,4 +901,5 @@
+   void D3D11ImmediateContext::SynchronizeCsThread(uint64_t SequenceNumber) {
+     D3D10DeviceLock lock = LockContext();
++    cancelDistance4();
+     if (m_shadow.pending && SequenceNumber >= m_shadow.first) {
+       ++m_shadow.sync;
+@@ -924,6 +927,8 @@
+   void D3D11ImmediateContext::EndFrame(
+           Rc<DxvkLatencyTracker>      LatencyTracker) {
+     D3D10DeviceLock lock = LockContext();
++    cancelDistance4();
++    m_white4 = nullptr;
+     if (m_depth.mode || m_depth.geometry || m_shadow.mode) {
+       auto& d = m_depth;
+       if (++d.frame - d.start > 1u) d.retire();
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -10,0 +11 @@
++#include "../dxvk/nier_device.h"
+@@ -140,0 +142,26 @@
++  // Link through the original IR shader to keep its descriptor layout,
++  // then prove the two implicit-LOD samples again on the linked words.
++  class EffectFogShader final : public DxvkShader {
++    Rc<DxvkShader> m_source;
++  public:
++    explicit EffectFogShader(const Rc<DxvkShader>& source) : m_source(source) { }
++    DxvkPipelineLayoutBuilder getLayout() override { return m_source->getLayout(); }
++    DxvkShaderMetadata getShaderMetadata() override { return m_source->getShaderMetadata(); }
++    void compile() override { m_source->compile(); }
++    void dump(std::ostream& out) override { m_source->dump(out); }
++    std::string debugName() override { return m_source->debugName() + ".FogAlias"; }
++
++    static bool rewrite(std::vector<uint32_t>& words) {
++      // Profile zero preserves all history FMAs. Require exactly one
++      // identical sampler, coordinate, image type and operand match.
++      return nier::surface::simplify(words, 0, true) == 0x10000u;
++    }
++
++    SpirvCodeBuffer getCode(const DxvkShaderBindingMap* bindings, const DxvkShaderLinkage* linkage) override {
++      auto code = m_source->getCode(bindings, linkage);
++      std::vector<uint32_t> words(code.data(), code.data() + code.dwords());
++      if (!rewrite(words)) return code;
++      return SpirvCodeBuffer(std::move(words));
++    }
++  };
++
+@@ -161,6 +188,30 @@
+     CreateIrShader(pDevice, ShaderKey, ModuleInfo, pShaderBytecode, BytecodeLength, Icb);
+     pDevice->GetDXVKDevice()->registerShader(m_shader);
+     const auto& name=GetName();
++    if ((name == "fs.55b0f1a631e8076299edbcd0c0e65dde" || name == "fs.1915f65b50d6e74a2995c31dc4cbbf60") &&
++        env::getEnvVar("NIER_EFFECT_FOG_ALIAS") != "0" && env::getEnvVar("NIER_SCENE") == "1" &&
++        env::getEnvVar("SteamAppId") == "524220" && env::getExeName() == "NieRAutomata.exe" &&
++        nier_compat::supported(pDevice->GetDXVKDevice()->properties())) {
++      effectFog = true;
++      // The exact DXBCs bind both float cubemaps through g_FogLUTSampler (s12).
++      const auto hash = Sha1Hash::compute(pShaderBytecode, BytecodeLength).toString();
++      const uint64_t cubes = (1u << 12) | (1u << 19);
++      if (!pLinkage && (BindingMask.srvMask[0] & cubes) == cubes && (BindingMask.samplerMask & (1u << 12)) &&
++          !BindingMask.uavMask && hash == (name == "fs.55b0f1a631e8076299edbcd0c0e65dde"
++            ? "824049aa2438358ac40313f17b4b43a183d06ebd" : "b8ee7808482be74debba6b082e50dec2a7161925")) {
++        try {
++          auto code = m_shader->getCode(nullptr, nullptr);
++          std::vector<uint32_t> words(code.data(), code.data() + code.dwords());
++          if (EffectFogShader::rewrite(words)) {
++            Rc<DxvkShader> candidate = new EffectFogShader(m_shader);
++            pDevice->GetDXVKDevice()->registerShader(candidate);
++            fogAlias = std::move(candidate);
++          }
++        } catch (const DxvkError&) {
++          Logger::warn("NVR effect fog variant unavailable");
++        } catch (const std::bad_alloc&) { }
++      }
++    }
+     shape = nier::identify(name);
+     shadowWeld = nier::weldShadow(name);
+     if (name=="fs.0d2af7a4ae978d04b5e6a7ef384fa385") effect=1;
+--- a/src/d3d11/d3d11_shader.h
++++ b/src/d3d11/d3d11_shader.h
+@@ -169,0 +170,2 @@
++    bool effectFog = false;
++    Rc<DxvkShader> fogAlias;
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -225,3 +225,17 @@
+-    // A depth SRV is only requested for the calibrated 8x configuration.
++    if (imageInfo.format == VK_FORMAT_R32_SFLOAT && imageInfo.extent.width == 2560 &&
++        imageInfo.extent.height == 1440 && imageInfo.sampleCount > 1 &&
++        (imageInfo.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
++        env::getEnvVar("SteamAppId") == "524220" && env::getExeName() == "NieRAutomata.exe") {
++      static const bool logged = [&] {
++        auto requested = env::getEnvVar("NIER_MSAA");
++        Logger::info(str::format("NVR NIER_MSAA=", requested.empty() ? "0" : requested,
++          " cameraSamples=", unsigned(imageInfo.sampleCount), " nierMsaa4=",
++          unsigned(imageInfo.sampleCount == 4 && m_device->GetDXVKDevice()->nierMsaa4())));
++        return true;
++      }();
++      (void)logged;
++    }
++
++    // Request sampled depth only for an admitted native camera target.
+     // Allocate it with the image so DXVK never needs a mid-frame migration.
+-    if (imageInfo.format == VK_FORMAT_D24_UNORM_S8_UINT && imageInfo.sampleCount == VK_SAMPLE_COUNT_8_BIT &&
++    if (imageInfo.format == VK_FORMAT_D24_UNORM_S8_UINT && nier_msaa::admitted(imageInfo.sampleCount, m_device->GetDXVKDevice()->nierMsaa4()) &&
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -149,0 +150,5 @@
++  bool DxvkContext::opt4() const {
++    return m_nierShadow && m_device->nierMsaa4();
++  }
++
++
+@@ -151,0 +157 @@
++    logEffectFog();
+@@ -186,2 +192,3 @@
+   void DxvkContext::endFrame() {
++    if (!(m_nierFrame % 120u)) logEffectFog();
+     clearSeedFilter();
+@@ -228,6 +235,9 @@
+         m_distanceClear = nullptr;
+         m_distanceDepth = nullptr;
+         m_distance = {};
++        m_plan4 = {};
++        if (m_learned4.dst && (m_learned4.frame != m_nierFrame || !opt4()))
++          m_learned4 = {};
+         if (m_reconstruct && (m_nierFrame % 3600u) == 0u)
+           Logger::info(str::format("NVR distance frame=", m_nierFrame, " reconstructed=", m_reconstructions));
+         if(m_stencilOne && m_nierFrame-m_stencilStart>1)finishStencil();
+@@ -554,14 +564,24 @@
+       if ((clearAspects&VK_IMAGE_ASPECT_STENCIL_BIT) && !clearValue.depthStencil.stencil
+        && !(discardAspects&VK_IMAGE_ASPECT_STENCIL_BIT) && info.extent.width==2560 && info.extent.height==1440
+        && info.format==VK_FORMAT_D24_UNORM_S8_UINT && !info.shared && info.numLayers==1 && info.mipLevels==1
+-       && info.sampleCount==VK_SAMPLE_COUNT_8_BIT && !(info.flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_ALIAS_BIT)))
++       && nier_msaa::admitted(info.sampleCount, opt4()) && !(info.flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_ALIAS_BIT)))
+         m_nierBlank=imageView;
+     }
++    if (imageView && m_reconstruct && (imageView->image()->info().sampleCount == 4 || m_learned4.dst)) {
++      auto image = imageView->image();
++      if (image->info().sampleCount == 4) {
++        if (image == m_distanceClear) m_distanceClear = nullptr;
++        if (image == m_distanceDepth) m_distanceDepth = nullptr;
++        if (image == m_distance.color) m_distance = {};
++      }
++      if (discardAspects && (image == m_learned4.color || image == m_learned4.depth || image == m_learned4.dst))
++        m_learned4 = {};
++    }
+     if (m_reconstruct && imageView && !discardAspects) {
+       auto im = imageView->image();
+       const auto& info = im->info();
+       if (info.extent.width == 2560 && info.extent.height == 1440 && info.extent.depth == 1 &&
+-          info.sampleCount == VK_SAMPLE_COUNT_8_BIT && info.mipLevels == 1 && info.numLayers == 1 &&
++          nier_msaa::admitted(info.sampleCount, opt4()) && info.mipLevels == 1 && info.numLayers == 1 &&
+           !info.shared && !info.transient && !(info.flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_ALIAS_BIT)) && info.tiling == VK_IMAGE_TILING_OPTIMAL &&
+           imageView->info().viewType == VK_IMAGE_VIEW_TYPE_2D && imageView->info().format == info.format) {
+         if (clearAspects == VK_IMAGE_ASPECT_COLOR_BIT && info.format == VK_FORMAT_R32_SFLOAT &&
+@@ -614,0 +635,5 @@
++    if (imageView->image()->info().sampleCount == 4) {
++      if (imageView->image() == m_distanceClear) m_clear4 = m_distanceClear->nierVersion();
++      if (imageView->image() == m_distanceDepth) m_depth4 = m_distanceDepth->nierVersion();
++    }
++
+@@ -1141,6 +1166,7 @@
+       return;
+     }
+     if(!m_distance.read || !rt.depth.view || rt.depth.view->image()!=m_distance.depth ||
++        m_distance.depth->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT ||
+         view->info().format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+       return;
+     auto info=view->image()->info();
+@@ -1191,0 +1218,71 @@
++  void DxvkContext::learnDistance4() {
++    auto& p = m_plan4;
++    if (!p.observed) {
++      p = {};
++      m_learned4 = {};
++      return;
++    }
++    p.srcHandle = p.color->handle();
++    p.depthHandle = p.depth->handle();
++    p.dstHandle = p.dst->handle();
++    p.srcVersion = p.color->nierVersion();
++    p.depthVersion = p.depth->nierVersion();
++    p.dstVersion = p.dst->nierVersion();
++    p.frame = m_nierFrame;
++    m_learned4 = std::exchange(p, {});
++    m_distanceClear = nullptr;
++    m_distanceDepth = nullptr;
++  }
++
++
++  bool DxvkContext::prepareDistance4() {
++    auto& p = m_plan4;
++    if (!p.dst || p.color != m_distanceClear || p.depth != m_distanceDepth ||
++        p.color->nierVersion() != m_clear4 || p.depth->nierVersion() != m_depth4 ||
++        nvrBound(p.color.ptr()) || nvrBound(p.depth.ptr()) || nvrBound(p.dst.ptr()))
++      return false;
++    const auto& dst = p.dst->info();
++    if (dst.format != VK_FORMAT_R32_SFLOAT || dst.sampleCount != 1 ||
++        dst.shared || dst.transient ||
++        dst.type != VK_IMAGE_TYPE_2D || dst.tiling != VK_IMAGE_TILING_OPTIMAL ||
++        dst.mipLevels != 1 || dst.numLayers != 1 || dst.extent.width != 2560 ||
++        dst.extent.height != 1440 || dst.extent.depth != 1 || (dst.usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
++        (dst.flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_ALIAS_BIT)))
++      return false;
++    // Do not suppress a clear that has been consumed, replaced or discarded.
++    bool white = false;
++    for (const auto& clear : m_deferredClears) {
++      if (clear.imageView->image() == p.color)
++        white = clear.clearAspects == VK_IMAGE_ASPECT_COLOR_BIT && !clear.discardAspects &&
++                clear.clearValue.color.float32[0] == 1.0f;
++    }
++    if (!white) return false;
++    // Only a complete observed pass may teach a future frame. The first
++    // normal resolve may promote its destination to a color attachment.
++    p.observed = true;
++    const auto& known = m_learned4;
++    if (!known.observed || p.color != known.color || p.depth != known.depth || p.dst != known.dst ||
++        m_nierFrame != known.frame + 1u || p.color->handle() != known.srcHandle ||
++        p.depth->handle() != known.depthHandle || p.dst->handle() != known.dstHandle ||
++        m_clear4 != known.srcVersion + 1u || p.dst->nierVersion() != known.dstVersion ||
++        !(dst.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
++      return false;
++    try {
++      // Warm exactly the views and specialization that resolveImageFb will use.
++      VkImageSubresourceLayers color = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++      VkImageSubresourceLayers depth = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1};
++      DxvkMetaCopyViews views(p.dst, color, dst.format, p.depth, depth, p.depth->info().format);
++      if (!views.srcImageView || !views.srcImageView->handle() || !views.srcStencilView ||
++          !views.srcStencilView->handle() || !views.dstImageView || !views.dstImageView->handle())
++        return false;
++      auto pipe = m_common->metaResolve().getPipeline(dst.format, p.depth->info().sampleCount,
++        VK_RESOLVE_MODE_AVERAGE_BIT, distanceEncoder());
++      return pipe.layout && pipe.pipeline;
++    } catch (const DxvkError&) {
++      return false;
++    } catch (const std::bad_alloc&) {
++      return false;
++    }
++  }
++
++
+@@ -1207,6 +1304,16 @@
+     if (v.x != 0 || v.y != 1440 || v.width != 2560 || v.height != -1440 ||
+         v.minDepth != 0.0f || v.maxDepth != 1.0f)
+       return;
++    const auto samples = m_distanceClear->info().sampleCount;
++    if (!nier_msaa::paired(samples, m_distanceDepth->info().sampleCount, opt4()) ||
++        !(m_distanceDepth->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT))
++      return;
++    if (samples == 4 && !prepareDistance4()) {
++      // Retain the native color attachment. Learn only at its full resolve.
++      m_distanceClear = nullptr;
++      m_distanceDepth = nullptr;
++      return;
++    }
+     m_distance = { m_distanceClear, m_distanceDepth };
+     // Omit the queued color clear together with the auxiliary attachment.
+     for (auto it = m_deferredClears.begin(); it != m_deferredClears.end(); ++it) {
+@@ -1324,9 +1431,11 @@
+       ++m_nierShadowDraws;
+       auto ds = m_state.dyn.depthStencilState;
+       auto front = convertStencilOp(ds.stencilOpFront(),true);
+-      if (!screen || view->image()->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT ||
++      if (!screen || !nier_msaa::admitted(view->image()->info().sampleCount, opt4()) ||
+           !(view->image()->info().usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+-          !m_nierBlank || rt.depth.view != m_nierBlank || ds.depthTest() || !ds.stencilTest()
++          !m_nierBlank || rt.depth.view != m_nierBlank ||
++          m_nierBlank->image()->info().sampleCount != view->image()->info().sampleCount ||
++          ds.depthTest() || !ds.stencilTest()
+        || front.compareOp != VK_COMPARE_OP_NOT_EQUAL || front.passOp != VK_STENCIL_OP_INCREMENT_AND_WRAP
+        || front.compareMask != 255 || front.writeMask != 255 || m_state.dyn.stencilReference != 1
+        || m_state.dyn.cullMode!=VK_CULL_MODE_BACK_BIT || m_state.dyn.frontFace!=VK_FRONT_FACE_CLOCKWISE
+@@ -1344,7 +1453,7 @@
+     }
+     if (gp.shaders.gs || gp.shaders.tcs || gp.shaders.tes
+      || !gp.shaders.fs || !gp.shaders.vs
+-     || gp.state.ms.enableAlphaToCoverage() || (gp.state.ms.sampleMask() & 255u) != 255u
++     || gp.state.ms.enableAlphaToCoverage() || !nier_msaa::covered(view->image()->info().sampleCount, gp.state.ms.sampleMask(), opt4())
+      || gp.state.omBlend[0].blendEnable() || gp.state.omBlend[0].colorWriteMask() != 15u
+      || gp.state.om.enableLogicOp() || gp.state.om.feedbackLoop())
+       return false;
+@@ -1544,7 +1653,7 @@
+     const auto& ds=d.depthStencilState;
+     if (!m_distance.depth || !rt.depth.view || rt.depth.view->image()!=m_distance.depth ||
+         gp.state.rs.conservativeMode()!=VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT ||
+-        m_distance.read || m_distance.depth->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT ||
++        m_distance.read || !nier_msaa::admitted(m_distance.depth->info().sampleCount, opt4()) ||
+         rt.depth.view->info().format!=VK_FORMAT_D24_UNORM_S8_UINT ||
+         !(vk::getWritableAspectsForLayout(rt.depth.view->info().layout)&VK_IMAGE_ASPECT_DEPTH_BIT) ||
+         !m_flags.test(DxvkContextFlag::GpRenderPassBound) ||
+@@ -1612,6 +1721,7 @@
+     if (!z) return;
+     auto c=fb.getColorTarget(0).view;
+     if (!c && !w.slot && !w.seen && m_distance.depth==z->image() && !m_distance.read &&
++        nier_msaa::admitted(z->image()->info().sampleCount, opt4()) &&
+         !m_device->perfHints().preferRenderPassOps) {
+       try {
+         for (auto& slot:w.ring) {
+@@ -1636,7 +1746,8 @@
+     if (ops.depthOps.loadOpD!=VK_ATTACHMENT_LOAD_OP_LOAD || w.book.depth!=z->image()->handle())
+       return windReject(3,32);
+     if (!w.book.copied && c && c->info().format==VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+-        c->image()->info().sampleCount==VK_SAMPLE_COUNT_8_BIT && m_distance.read) {
++        m_distance.depth==z->image() && m_distance.read &&
++        nier_msaa::paired(c->image()->info().sampleCount, z->image()->info().sampleCount, opt4())) {
+       m_cmd->track(w.slot);
+       w.slot->convert(m_cmd.ptr(),w.key.draw);
+       unbindComputePipeline();
+@@ -1661,11 +1772,11 @@
+     auto c=rt.color[0].view;
+     auto fail=[&](unsigned reason) { windReject(role,reason); normal(); };
+     if (!w.slot || (!lit && w.seen) || !z || z->image()!=m_distance.depth ||
+-        z->info().format!=VK_FORMAT_D24_UNORM_S8_UINT || z->image()->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT ||
++        z->info().format!=VK_FORMAT_D24_UNORM_S8_UINT || !nier_msaa::admitted(z->image()->info().sampleCount, opt4()) ||
+         m_state.vp.viewportCount!=1 || !ds.depthTest() || ds.stencilTest() || bool(ds.depthWrite())==lit ||
+         ds.depthCompareOp()!=(lit?VK_COMPARE_OP_EQUAL:VK_COMPARE_OP_LESS_OR_EQUAL) ||
+         d.depthBounds!=DxvkDepthBounds{0,1} || d.depthBias.depthBiasConstant || d.depthBias.depthBiasSlope ||
+-        (gp.state.ms.sampleMask()&255)!=255 || gp.state.ms.enableAlphaToCoverage() || gp.state.om.feedbackLoop() ||
++        !nier_msaa::covered(z->image()->info().sampleCount, gp.state.ms.sampleMask(), opt4()) || gp.state.ms.enableAlphaToCoverage() || gp.state.om.feedbackLoop() ||
+         gp.state.rs.conservativeMode()!=VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT ||
+         gp.state.rs.polygonMode()!=VK_POLYGON_MODE_FILL ||
+         gp.shaders.tcs || gp.shaders.tes || gp.shaders.gs || !gp.shaders.vs || !gp.shaders.fs ||
+@@ -1675,7 +1786,7 @@
+         m_state.vi.vertexStrides[1]!=key.stride || !m_flags.test(DxvkContextFlag::GpRenderPassBound) ||
+         m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd)) return fail(64);
+     if (lit ? (!c || c->info().format!=VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+-        c->image()->info().sampleCount!=VK_SAMPLE_COUNT_8_BIT || !m_distance.read ||
++        !nier_msaa::paired(c->image()->info().sampleCount, z->image()->info().sampleCount, opt4()) || !m_distance.read ||
+         gp.shaders.vs->debugName()!="vs.386cf865a6c68fee7871c6768b999cdd" ||
+         gp.shaders.fs->debugName()!="fs.06f5e95fe7f8e3459799bdad491996e8") :
+         (c || m_distance.read || !(vk::getWritableAspectsForLayout(z->info().layout)&VK_IMAGE_ASPECT_DEPTH_BIT) ||
+@@ -2656,8 +2767,12 @@
+           uint32_t                  count,
+     const T*                        draws) {
+     if (unlikely(m_nierShadow)) temporalDraw(Indexed);
+-    if (unlikely(m_distanceClear && m_state.om.renderTargets.color[0].view && m_distanceDepth))
++    if (unlikely(m_distanceClear && m_state.om.renderTargets.color[0].view && m_distanceDepth)) {
+       beginDistance();
++      if (m_distanceClear && m_distanceClear->info().sampleCount == 4 &&
++          m_state.om.renderTargets.color[0].view && m_state.om.renderTargets.color[0].view->image() == m_distanceClear)
++        m_distanceClear = nullptr;
++    }
+     if (this->commitGraphicsState<Indexed, false>()) {
+       if constexpr (Indexed) {
+         if (unlikely(m_slice.active!=15 && m_slice.accepted && m_slice.plan &&
+@@ -3008,0 +3124,29 @@
++    // Only the immediate thread can publish a plan, for this exact queued
++    // ResolveSubresource. It already excluded other consumers and subresources.
++    const bool camera4 = m_plan4.observed && m_plan4.color == srcImage && m_plan4.dst == dstImage &&
++      format == VK_FORMAT_R32_SFLOAT && mode == VK_RESOLVE_MODE_AVERAGE_BIT && !stencilMode &&
++      NierFootprint::whole(region.srcSubresource) && NierFootprint::whole(region.dstSubresource) &&
++      !region.srcOffset.x && !region.srcOffset.y && !region.srcOffset.z &&
++      !region.dstOffset.x && !region.dstOffset.y && !region.dstOffset.z &&
++      srcImage->info().sampleCount == 4 && m_plan4.depth->info().sampleCount == 4 &&
++      m_plan4.depth->info().format == VK_FORMAT_D24_UNORM_S8_UINT &&
++      (m_plan4.depth->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
++      dstImage->info().sampleCount == 1 && srcImage->info().format == format && dstImage->info().format == format &&
++      region.extent.width == 2560 && region.extent.height == 1440 && region.extent.depth == 1;
++    if (camera4 && m_distance.color == srcImage && m_distance.depth == m_plan4.depth && !m_distance.read) {
++      // Commit the preflighted operation even if the menu changed after R07.
++      // No resolve from the discarded color image is legal here.
++      this->spillRenderPass(true);
++      VkImageResolve reconstruct = region;
++      reconstruct.srcSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
++      this->resolveImageFb(dstImage, m_distance.depth, reconstruct, VK_FORMAT_UNDEFINED,
++        VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_NONE);
++      m_distance.read = true;
++      ++m_nierAttempts;
++      ++m_reconstructions;
++      learnDistance4();
++      if (m_nierResolved.size() < 64u)
++        m_nierResolved.push_back({ srcImage, dstImage, srcImage->nierVersion(), dstImage->nierVersion(), format });
++      return;
++    }
++
+@@ -3074,2 +3218,4 @@
+-    if (!useHw && !useFb && resolveImageInline(dstImage, srcImage, region, format, mode, stencilMode))
++    if (!useHw && !useFb && resolveImageInline(dstImage, srcImage, region, format, mode, stencilMode)) {
++      if (camera4) learnDistance4();
+       return;
++    }
+@@ -3142,7 +3288,10 @@
+           equivalent, region.dstSubresource, region.dstOffset, region.extent);
+         m_nierCopies++;
+       } else if (cache && m_distance.color == srcImage && m_distance.depth &&
+-                 format == VK_FORMAT_R32_SFLOAT && srcImage->info().sampleCount == VK_SAMPLE_COUNT_8_BIT) {
++                 format == VK_FORMAT_R32_SFLOAT && nier_msaa::paired(srcImage->info().sampleCount,
++                   m_distance.depth->info().sampleCount, m_distance.read && m_learned4.color == srcImage &&
++                     m_learned4.depth == m_distance.depth && m_learned4.srcVersion == srcImage->nierVersion() &&
++                     m_learned4.depthVersion == m_distance.depth->nierVersion())) {
+         VkImageResolve reconstruct = region;
+         reconstruct.srcSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+         this->resolveImageFb(dstImage, m_distance.depth, reconstruct, VK_FORMAT_UNDEFINED,
+@@ -3156,2 +3305,3 @@
+           region, format, mode, stencilMode, true);
++        if (camera4 && cache) learnDistance4();
+       }
+@@ -3384,7 +3534,7 @@
+       if (m_fastArea && entry.view->isMultisampled()) {
+         auto image=entry.view->image();
+         for (auto& c:m_crop) if (c.target==image)c={};
+-        if (NierFootprint::eligible(image->info(),VK_SAMPLE_COUNT_8_BIT) &&
++        if (NierFootprint::eligibleMs(image->info(), opt4()) &&
+             entry.view->info().format==image->info().format && extent==image->info().extent &&
+             renderingInfo.layerCount==1 && entry.loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR &&
+             entry.clearAspects==VK_IMAGE_ASPECT_COLOR_BIT && !entry.discardAspects && !useLateClear &&
+@@ -3657,7 +3807,7 @@
+         auto image = view->image();
+         const auto& info = image->info();
+         auto sub = view->imageSubresources();
+-        if (nier_graph::candidate(info.format, info.sampleCount, info.extent, clear.clearAspects, clear.discardAspects) &&
++        if (nier_graph::candidate(info.format, info.sampleCount, info.extent, clear.clearAspects, clear.discardAspects, opt4()) &&
+             nvrTarget(*image) && view->info().format == info.format && view->info().viewType == VK_IMAGE_VIEW_TYPE_2D &&
+             nvr_sync::whole(sub, image->formatInfo()->aspectMask) && !nvrBound(image) &&
+             !(clear.clearAspects & ~sub.aspectMask) && !findOverlappingDeferredResolve(*image, sub) &&
+@@ -6404,7 +6554,7 @@
+     uint64_t stamp=0;
+     if (m_fastArea && mode==VK_RESOLVE_MODE_AVERAGE_BIT && !stencilMode && flushClears &&
+         format==VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+-        NierFootprint::eligible(srcImage->info(),VK_SAMPLE_COUNT_8_BIT) &&
++        NierFootprint::eligibleMs(srcImage->info(), opt4()) &&
+         NierFootprint::eligible(dstImage->info(),VK_SAMPLE_COUNT_1_BIT) &&
+         NierFootprint::whole(region.srcSubresource) && NierFootprint::whole(region.dstSubresource) &&
+         region.extent==dstImage->info().extent && !region.srcOffset.x && !region.srcOffset.y &&
+@@ -6540,9 +6690,10 @@
+     // that constant to select the distance encoder for this exact pair.
+     const bool distance = !format && dstFormat == VK_FORMAT_R32_SFLOAT && m_distance.depth == srcImage &&
+-                          srcFormat == VK_FORMAT_D24_UNORM_S8_UINT && srcImage->info().sampleCount == VK_SAMPLE_COUNT_8_BIT;
++                          srcFormat == VK_FORMAT_D24_UNORM_S8_UINT && m_distance.color &&
++                          nier_msaa::paired(srcImage->info().sampleCount, m_distance.color->info().sampleCount,
++                            m_plan4.depth == srcImage || (m_distance.read && m_learned4.depth == srcImage));
+     // Specialization ID 2 is part of the pipeline key. These three encodings
+-    // are used only for the authenticated 8x D24 -> R32 color reconstruction.
+-    const auto encoder = m_drFast == 1 ? VK_RESOLVE_MODE_MIN_BIT
+-                       : m_drFast == 2 ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
++    // are used only for the authenticated D24 -> R32 color reconstruction.
++    const auto encoder = distanceEncoder();
+     DxvkMetaResolvePipeline pipeInfo = m_common->metaResolve().getPipeline(
+       dstFormat, srcImage->info().sampleCount, depthMode, distance ? encoder : stencilMode);
+@@ -7223,7 +7374,7 @@
+           if (unlikely(m_fastArea && m_foldClears && colorTarget.view->info().format == VK_FORMAT_B10G11R11_UFLOAT_PACK32)) {
+             auto image = colorTarget.view->image();
+             for (auto& crop : m_crop) if (crop.target == image) crop = {};
+-            if (NierFootprint::eligible(image->info(), VK_SAMPLE_COUNT_8_BIT) &&
++            if (NierFootprint::eligibleMs(image->info(), opt4()) &&
+                 framebufferInfo.isFullSize(colorTarget.view) && nier_graph::black(colorInfo.clearValue.color)) {
+               for (auto& crop : m_crop) if (!crop.target) {
+                 crop.target = image;
+@@ -10471,3 +10622,3 @@
+       return 0;
+-    return nvr_sync::targetBit(image.info());
++    return nvr_sync::targetBit(image.info(), opt4());
+   }
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -813,2 +813,31 @@
++    void planDistance4(const Rc<DxvkImage>& color, const Rc<DxvkImage>& depth, const Rc<DxvkImage>& dst) {
++      m_plan4 = { color, depth, dst };
++    }
++
+     void windDraw(const nvr30::WindKey&,unsigned role,Rc<DxvkShader> variant);
+     void windReject(unsigned role,uint64_t reason);
++    // Pixel bindings occupy the first SRV/sampler bank. Re-read all three
++    // live slots after lazy binding and restore the PS after this draw only.
++    template<typename Cmd>
++    void drawEffectFog(const Cmd& cmd, const Rc<DxvkShader>& original, Rc<DxvkShader> alias,
++        const Rc<DxvkImageView>& view, const Rc<DxvkSampler>& sampler, VkFormat format) {
++      const bool hit = alias && m_state.gp.shaders.fs == original &&
++        view && view == m_resources[12].imageView && view == m_resources[19].imageView &&
++        sampler && sampler == m_samplers[12] && !sampler->key().u.p.compareEnable &&
++        format != VK_FORMAT_UNDEFINED && view->info().format == format &&
++        (view->info().viewType == VK_IMAGE_VIEW_TYPE_CUBE || view->info().viewType == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) &&
++        view->info().layerCount == 6 && view->info().aspects == VK_IMAGE_ASPECT_COLOR_BIT &&
++        (view->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT) && view->image()->info().sampleCount == 1;
++      if (hit) {
++        ++m_effectFogHits;
++        bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(std::move(alias));
++      } else {
++        ++m_effectFogMisses;
++      }
++      if constexpr (std::is_same_v<Cmd, VkDrawIndexedIndirectCommand>)
++        drawIndexed(1, &cmd);
++      else
++        draw(1, &cmd);
++      if (hit) bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(Rc<DxvkShader>(original));
++    }
++
+@@ -1592,6 +1621,7 @@
+       this->clearRenderTarget(view,VK_IMAGE_ASPECT_STENCIL_BIT,one,0u);
+     }
+     bool m_nierShadow=false;
++    bool opt4() const;
+     bool m_shadowSeamless = false;
+     uint64_t m_shadowSeamlessHits = 0;
+     void logShadowSeamless() const {
+@@ -1626,0 +1657,4 @@
++      static bool eligibleMs(const DxvkImageCreateInfo& info, bool opt4) {
++        return nier_msaa::admitted(info.sampleCount, opt4) && eligible(info, info.sampleCount);
++      }
++
+@@ -1652,6 +1686,12 @@
+     bool m_cropBound = false;
+     unsigned m_cropTrials=0,m_cropClears=0,m_cropBinds=0,m_cropHits=0,m_cropDrop=0,m_cropMismatch=0;
+     int m_nierMode = -1;
++    uint64_t m_effectFogHits = 0, m_effectFogMisses = 0;
++    void logEffectFog() const {
++      if (m_effectFogHits || m_effectFogMisses)
++        Logger::info(str::format("NVR effectFogAliasHits=", m_effectFogHits,
++          " effectFogAliasMisses=", m_effectFogMisses, " frame=", m_nierFrame));
++    }
+     struct DistancePass {
+       Rc<DxvkImage> color, depth;
+       bool read = false;
+@@ -1660,6 +1700,20 @@
+     uint64_t m_reconstructions = 0;
+     DistancePass m_distance;
+     Rc<DxvkImage> m_distanceClear, m_distanceDepth;
++    struct Camera4 {
++      Rc<DxvkImage> color, depth, dst;
++      VkImage srcHandle = VK_NULL_HANDLE, depthHandle = VK_NULL_HANDLE, dstHandle = VK_NULL_HANDLE;
++      uint64_t srcVersion = 0, depthVersion = 0, dstVersion = 0;
++      uint32_t frame = 0;
++      bool observed = false;
++    } m_plan4, m_learned4;
++    uint64_t m_clear4 = 0, m_depth4 = 0;
++    VkResolveModeFlagBits distanceEncoder() const {
++      return m_drFast == 1 ? VK_RESOLVE_MODE_MIN_BIT
++           : m_drFast == 2 ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
++    }
++    bool prepareDistance4();
++    void learnDistance4();
+     struct WindState;
+     std::shared_ptr<WindState> m_wind;
+     void windPass(const DxvkFramebufferInfo&,const DxvkRenderPassOps&);
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -7,0 +8,3 @@
++#include "../util/nvr_fsr.h"
++#include "nier_device.h"
++
+@@ -46,0 +50,19 @@
++  bool DxvkDevice::nierMsaa4() const {
++    static const bool enabled = nier_msaa::requested(env::getEnvVar("NIER_MSAA"))
++      && env::getEnvVar("SteamAppId") == "524220" && env::getExeName() == "NieRAutomata.exe"
++      && env::getEnvVar("NIER_SCENE") == "1" && env::getEnvVar("NIER_FILTERS") == "2"
++      && env::getEnvVar("NIER_RESOLVE") == "queue" && (env::getEnvVar("NIER_HDR").empty()
++        || env::getEnvVar("NIER_HDR") == "full");
++    if (!enabled || !nier_compat::supported(properties()))
++      return false;
++    // The effective Screen choice can change without restarting the game.
++    if (nvr_fsr::menu) {
++      auto screen = nvr_fsr::shared();
++      return nvr_fsr::outputSize(screen).matches(2560, 1440)
++        && !__atomic_load_n(&screen->choice, __ATOMIC_RELAXED);
++    }
++    static const bool off = env::getEnvVar("NIER_FSR").empty() || env::getEnvVar("NIER_FSR") == "off";
++    return off;
++  }
++
++
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -92,0 +93,2 @@
++
++    bool nierMsaa4() const;
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1257,5 +1257,5 @@
+     if (state.nierCoverage) return false;
+     if (state.rt.getDepthStencilFormat() == VK_FORMAT_D24_UNORM_S8_UINT
+-     && state.rt.getColorFormat(0u) == VK_FORMAT_UNDEFINED && state.ms.sampleCount() == 8
++     && state.rt.getColorFormat(0u) == VK_FORMAT_UNDEFINED && nier_msaa::admitted(state.ms.sampleCount(), m_device->nierMsaa4())
+      && m_shaders.fs && nierVertexEnabled(m_device))
+       return false;
+@@ -1567,7 +1567,7 @@
+       auto fsCode = getShaderCode(*m_shaders.fs, key.shState.fsInfo);
+       bool depthOnly = !key.foState.rtInfo.colorAttachmentCount
+                     && key.foState.rtInfo.depthAttachmentFormat == VK_FORMAT_D24_UNORM_S8_UINT
+-                    && key.foState.msInfo.rasterizationSamples == VK_SAMPLE_COUNT_8_BIT
++                    && nier_msaa::admitted(key.foState.msInfo.rasterizationSamples, m_device->nierMsaa4())
+                     && !key.foState.msInfo.alphaToCoverageEnable && nierVertexEnabled(m_device);
+       if (key.foState.nierCoverage && key.foState.msInfo.sampleShadingEnable) {
+         std::vector<uint32_t> words;
+--- a/src/dxvk/shaders/dxvk_resolve_frag_f.frag
++++ b/src/dxvk/shaders/dxvk_resolve_frag_f.frag
+@@ -50 +50,31 @@
++float uniformMean4(float d) {
++  precise float z = d + d;
++  z += d;
++  z += d;
++  return z * 0.25;
++}
++
+ void main() {
++  // Keep the 4x precise sum local. Sharing coord propagates its
++  // NoContraction decoration to the existing 8x specialization.
++  if (c_samples == 4) {
++    ivec3 coord = ivec3(gl_FragCoord.xy + u_info.offset, gl_Layer);
++    if (c_distance == 8) {
++      float d0 = distanceAt(coord, 0);
++      float d1 = distanceAt(coord, 1);
++      o_color = vec4(d0 == d1 ? uniformMean4(d0) : 0.5 * (d0 + d1), 0.0, 0.0, 1.0);
++      return;
++    }
++    if (c_distance == 2) {
++      precise float z = 0.0;
++      for (int i = 0; i < 4; ++i)
++        z += distanceAt(coord, i);
++      o_color = vec4(z * 0.25, 0.0, 0.0, 1.0);
++      return;
++    }
++    if (c_distance == 4) {
++      float d0 = distanceAt(coord, 0);
++      o_color = vec4(uniformMean4(d0), 0.0, 0.0, 1.0);
++      return;
++    }
++  }

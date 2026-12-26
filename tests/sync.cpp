@@ -1,4 +1,5 @@
 #include "nier_sync.h"
+#include "nier_graph.h"
 #include "nier_transform_cache.h"
 
 #include <cassert>
@@ -94,6 +95,50 @@ static void targets() {
             default: assert(!targetBit(i)); break;
         }
     }
+}
+
+static void msaa() {
+    using namespace dxvk;
+    for (auto s : {"", "0", "04", "4 ", " 4", "4x", "2", "8", "invalid"})
+        assert(!nier_msaa::requested(s));
+    assert(nier_msaa::requested("4") && !nier_msaa::requested(std::string_view("4\0", 2)));
+    for (bool enabled : {false, true}) {
+        for (auto n : {1u, 2u, 4u, 8u, 16u}) {
+            const bool multi = n == 8 || (enabled && n == 4);
+            unsigned live = enabled && n == 4 ? 15u : 255u;
+            assert(nier_msaa::admitted(n, enabled) == multi);
+            assert(nier_msaa::liveMask(n, enabled) == live);
+            for (unsigned mask = 0; mask <= 0x1ff; ++mask)
+                assert(nier_msaa::covered(n, mask, enabled) == ((mask & live) == live));
+            for (unsigned z : {1u, 2u, 4u, 8u})
+                assert(nier_msaa::paired(n, z, enabled) == (multi && n == z));
+            for (auto f : {VK_FORMAT_R32_SFLOAT, VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_D24_UNORM_S8_UINT}) {
+                Info i;
+                i.format = f;
+                i.sampleCount = VkSampleCountFlagBits(n);
+                bool depth = f == VK_FORMAT_D24_UNORM_S8_UINT;
+                unsigned bit = depth ? 1 : f == VK_FORMAT_R32_SFLOAT ? 2 : 4;
+                if (depth) i.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                assert(targetBit(i, enabled) == (multi ? bit : n == 1 ? 32u : 0u));
+                unsigned aspect = depth ? 6 : 1;
+                assert(nier_graph::candidate(f, n, i.extent, aspect, 0, enabled) ==
+                       (depth ? multi : bit == 4 && (n == 1 || multi)));
+                assert(!nier_graph::candidate(f, n, i.extent, aspect, aspect, enabled));
+                i.extent.width--;
+                assert(!nier_graph::candidate(f, n, i.extent, aspect, 0, enabled));
+                if (n == 4) assert(!targetBit(i, enabled));
+                i.extent = {2048, 2048, 1};
+                assert(nier_graph::candidate(f, n, i.extent, aspect, 0, enabled) == (bit == 2 && n == 1));
+                i.extent = {2560, 1440, 1};
+                i.shared = true;
+                assert(!targetBit(i, enabled));
+                i.shared = false;
+                i.flags = VK_IMAGE_CREATE_ALIAS_BIT;
+                assert(!targetBit(i, enabled));
+            }
+        }
+    }
+    std::puts("PASS MSAA exact opt-in, 5120 coverage masks, depth pairs, folded clears and layouts");
 }
 
 static void barriers() {
@@ -234,6 +279,7 @@ static void lastLeaf() {
 int main() {
     masks();
     targets();
+    msaa();
     barriers();
     std::puts("PASS layout masks 0..63, target exclusions, delayed restores and ordered discards");
     transforms();
