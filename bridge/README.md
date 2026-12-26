@@ -34,3 +34,22 @@ The [timing source](https://github.com/Kajcsi/AutomataHighFPS/blob/00415427bbb2b
 The original GLSL implementation is in [tiles.comp](shading/src/tiles.comp). The layer includes the generated words. To regenerate them, run `./rebuild-shader.sh` with glslc and SPIRV-Tools. It requires the tested output digest. `./build-layer.sh` rebuilds the Vulkan layer using a C++17 compiler, Vulkan and SPIR-V headers, and OpenSSL development files. `./build.sh` fetches the pinned DXVK sources, checks their hashes and builds both DLLs in `rebuilt/` using MinGW-w64, bsdtar, patch, Meson, Ninja and shader build tools. The DXVK patches, generated headers and upstream license files are included. Keep this directory alongside ../temporal when rebuilding. The separate validation archive contains the profiler and measurements. No game executable, original game modules, saves, captures or screenshots are distributed.
 
 [Earlier tiled measurements](RESULTS.md) · [DXVK notices](licenses/DXVK.txt) · [Dependency checksums](setup-highfps.sh)
+
+## Faster development builds
+
+To reuse MinGW objects across fresh DXVK staging directories, install ccache and run
+the following command from the project root.
+
+```sh
+NVR_BRIDGE_CCACHE=1 CACHE_DIR="$HOME/.cache/nvr/archives" ./bridge/build.sh
+```
+
+`CACHE_DIR` holds upstream archives. Their checksums are verified on each build.
+ccache stores compiler outputs separately and honors `CCACHE_DIR`. The first
+build fills the cache. Later builds still apply all patches, generate shaders,
+link and strip the DLLs. The MinGW wrappers exist only for this invocation.
+
+For edits in one checkout, setting `BUILD_DIR` to a dedicated persistent directory
+also lets Ninja reuse its build tree. Omit `NVR_BRIDGE_CCACHE` and `BUILD_DIR`
+for an independent clean build. Set `CCACHE_DISABLE=1` as well if your system
+already wraps the cross compilers with ccache.

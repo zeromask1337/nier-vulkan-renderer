@@ -17,6 +17,14 @@ Use a Linux x86-64 environment with Bash, Python 3, a C++20 compiler, Vulkan hea
 
 The last command prints the Steam launch option for this checkout. You need your own Steam installation of the game. Back up your saves before testing. Remove the launch option to return to the stock game.
 
+For repeated native builds or CPU tests, install ccache and prefix the command
+with `NVR_CCACHE=1`. For example, run `NVR_CCACHE=1 ./tests/run.sh` after
+preparing the usual test inputs. Both layers and the C++ tests in that script
+can reuse compiled objects. The first run populates the cache. Each run still
+generates and validates shaders, links the binaries and executes the tests.
+Use an absolute `CCACHE_DIR` if overriding ccache's default directory. Leave
+the option unset for independent clean builds.
+
 This source tree excludes game files, prebuilt executables, local captures and benchmark archives. The [benchmark report](REPORT.md) covers an earlier build. Packaging scripts and lab notes may reference historical releases or external test data.
 
 ## Display settings
@@ -106,4 +114,20 @@ For a complete return to the stock game, clear the NVR launcher from Steam launc
 
 ## Verification
 
-Run `./tests/run.sh` for the CPU, shader and launch guard tests. Set `NVR_TEST_EXE` to a matching Steam executable to include the in-memory image and English UI checks. Run `./tests/gpu.sh` for synthetic Vulkan tests on a compatible system. See [the reconstruction notes](temporal/README.md) and [the bridge](bridge/README.md) for the architecture, dependencies and attribution.
+To run the CPU, shader and launch guard tests from a source checkout, build the
+two native layers and use GNU binutils for the menu payload.
+
+```sh
+./build.sh
+./bridge/build-layer.sh
+NVR_TEST_SOURCE_ONLY=1 ./tests/run.sh
+```
+
+This path requires no MinGW toolchain or DXVK downloads. It still checks the
+menu payload against its pinned digest and any packaged copy. It skips one
+archived route comparison only when both historical captures are absent.
+A partial fixture set still fails. Use `./tests/run.sh` for release verification
+with `bridge/bin/screen.bin` and both sibling capture directories
+(`../nvr22/results/pacing/v197Steer_01` and `../nvr2/results/v193Bmove`).
+
+Set `NVR_TEST_EXE` to a matching Steam executable to include the in-memory image and English UI checks. Run `./tests/gpu.sh` for synthetic Vulkan tests on a compatible system. See [the reconstruction notes](temporal/README.md) and [the bridge](bridge/README.md) for the architecture, dependencies and attribution.
