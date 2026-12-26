@@ -13,6 +13,17 @@ mkdir -p "$out"
 out=$(realpath "$out")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+# Meson's cross file names the MinGW compilers explicitly. Use ccache's
+# compiler-name mode for this invocation only, even on a reused Meson tree.
+if [[ ${NVR_BRIDGE_CCACHE:-0} == 1 ]]; then
+    cache=$(type -P ccache) || { echo "NVR_BRIDGE_CCACHE=1 requires ccache" >&2; exit 1; }
+    cache=$(realpath -- "$cache")
+    mkdir "$work/compilers"
+    for compiler in x86_64-w64-mingw32-{gcc,g++}; do
+        ln -s "$cache" "$work/compilers/$compiler"
+    done
+    export PATH="$work/compilers:$PATH"
+fi
 if [[ -n ${CACHE_DIR:-} ]]; then
     mkdir -p -- "$CACHE_DIR"
     CACHE_DIR=$(realpath -- "$CACHE_DIR")
