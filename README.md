@@ -106,4 +106,20 @@ For a complete return to the stock game, clear the NVR launcher from Steam launc
 
 ## Verification
 
-Run `./tests/run.sh` for the CPU, shader and launch guard tests. Set `NVR_TEST_EXE` to a matching Steam executable to include the in-memory image and English UI checks. Run `./tests/gpu.sh` for synthetic Vulkan tests on a compatible system. See [the reconstruction notes](temporal/README.md) and [the bridge](bridge/README.md) for the architecture, dependencies and attribution.
+To run the CPU, shader and launch guard tests from a source checkout, build the
+two native layers and use GNU binutils for the menu payload.
+
+```sh
+./build.sh
+./bridge/build-layer.sh
+NVR_TEST_SOURCE_ONLY=1 ./tests/run.sh
+```
+
+This path requires no MinGW toolchain or DXVK downloads. It still checks the
+menu payload against its pinned digest and any packaged copy. It skips one
+archived route comparison only when both historical captures are absent.
+A partial fixture set still fails. Use `./tests/run.sh` for release verification
+with `bridge/bin/screen.bin` and both sibling capture directories
+(`../nvr22/results/pacing/v197Steer_01` and `../nvr2/results/v193Bmove`).
+
+Set `NVR_TEST_EXE` to a matching Steam executable to include the in-memory image and English UI checks. Run `./tests/gpu.sh` for synthetic Vulkan tests on a compatible system. See [the reconstruction notes](temporal/README.md) and [the bridge](bridge/README.md) for the architecture, dependencies and attribution.

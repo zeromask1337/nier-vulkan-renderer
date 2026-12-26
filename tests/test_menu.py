@@ -16,8 +16,15 @@ import menu
 import english
 
 class Screen(unittest.TestCase):
-    def setUp(self):
-        self.binary = (BRIDGE / "bin/screen.bin").read_bytes()
+    @classmethod
+    def setUpClass(cls):
+        # The menu uses just the small assembly payload. Build it once without
+        # fetching or cross-compiling DXVK, including in an unpackaged checkout.
+        with tempfile.TemporaryDirectory() as tmp:
+            obj, code = Path(tmp) / "screen.o", Path(tmp) / "screen.bin"
+            subprocess.run(["as", "--64", BRIDGE / "src/screen.s", "-o", obj], check=True)
+            subprocess.run(["ld", "-T", BRIDGE / "src/screen.ld", "-o", code, obj], check=True)
+            cls.binary = code.read_bytes()
 
     def test_full_launch_options(self):
         # Both entry points terminate in a stub. Never run the device probe.
@@ -48,11 +55,9 @@ class Screen(unittest.TestCase):
                 self.assertEqual(launch(NIER_FOG="invalid").returncode, 2)
 
     def test_build(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            obj, code = Path(tmp) / "screen.o", Path(tmp) / "screen.bin"
-            subprocess.run(["as", "--64", BRIDGE / "src/screen.s", "-o", obj], check=True)
-            subprocess.run(["ld", "-T", BRIDGE / "src/screen.ld", "-o",code,obj], check=True)
-            self.assertEqual(self.binary, code.read_bytes())
+        packaged = BRIDGE / "bin/screen.bin"
+        if os.path.lexists(packaged) or os.environ.get("NVR_TEST_SOURCE_ONLY") != "1":
+            self.assertEqual(self.binary, packaged.read_bytes())
         self.assertEqual(hashlib.sha256(self.binary).hexdigest(),menu.SCREEN)
         self.assertEqual(self.binary[:4],b"NVR3")
         hooks=struct.unpack_from("<15I",self.binary,4)

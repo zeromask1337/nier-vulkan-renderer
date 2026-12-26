@@ -74,10 +74,15 @@ class Pilot(unittest.TestCase):
         with self.assertRaises(ValueError):self.path.error(1.,math.nan,0.,0.,1.)
         with self.assertRaises(ValueError):route.score(self.path,self.walk[:-1])
     def test_real_gate(self):
-        ref=sample(ROOT.parent/"nvr22/results/pacing/v197Steer_01")
+        reference = ROOT.parent / "nvr22/results/pacing/v197Steer_01"
+        previous = ROOT.parent / "nvr2/results/v193Bmove"
+        if (os.environ.get("NVR_TEST_SOURCE_ONLY") == "1"
+                and not any(os.path.lexists(p) for p in (reference, previous))):
+            self.skipTest("Historical route captures unavailable in source checkout")
+        ref=sample(reference)
         curve=route.Curve(ref)
         self.assertEqual(route.score(curve,ref),(0,0,0,0,1))
-        old=sample(ROOT.parent/"nvr2/results/v193Bmove")
+        old=sample(previous)
         result=route.score(curve,old)
         self.assertEqual(result[-1],0)
         self.assertAlmostEqual(result[1],3.083285447637)
