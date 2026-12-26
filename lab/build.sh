@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Build the two Linux observers and the optional process sampler.
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 cd "$(dirname "$0")"
 umask 077
 mkdir -p build n195/runs test logs

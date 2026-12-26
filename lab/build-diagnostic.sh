@@ -2,6 +2,10 @@
 # Build the profiling or sequence bridge against the matching player source.
 # The shared rendering and launcher code is taken from the player tree directly.
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 umask 077
 lab=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(realpath -e -- "${PLAYER_SRC:-$lab/..}")

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Per-title Steam launch wrapper for the tested x64 Steam executable under Proton.
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 if (( $# == 0 )); then
     printf '"%s/run.sh" %%command%%\n' "$base"

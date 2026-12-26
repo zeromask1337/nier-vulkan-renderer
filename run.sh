@@ -1,6 +1,10 @@
 #!/bin/bash
 # NVR 3.3. Keep the Steam game, Proton installation and the separate tiled install untouched.
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 export NIER_FOG="${NIER_FOG:-compact}"
 export NIER_FSR="${NIER_FSR:-off}"

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Build the modified open-source DXVK pair from pinned upstream archives.
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 # Cooperate with the lab's exclusive frame-timing lock. The launcher
 # never takes this lock. Set NVR_BENCH_LOCK for a separate test workspace.
 if [[ -n ${NVR_BENCH_LOCK:-} || -n ${XDG_RUNTIME_DIR:-} ]]; then

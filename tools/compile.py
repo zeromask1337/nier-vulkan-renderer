@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 """Build original shaders and generate C++ data from validated SPIR-V only."""
+if __name__ == "__main__":
+    from pathlib import Path
+    if Path(__file__).with_name("devbench_guard.py").is_file():
+        from devbench_guard import require_devbench
+        require_devbench()
+
 import hashlib
 import pathlib
 import struct

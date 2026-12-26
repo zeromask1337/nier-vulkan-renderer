@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 """Check observer frame logs against the experiment windows and resample whole pairs."""
+if __name__ == "__main__":
+    from pathlib import Path
+    if Path(__file__).with_name("devbench_guard.py").is_file():
+        from devbench_guard import require_devbench
+        require_devbench()
+
 import argparse
 import csv
 import gzip

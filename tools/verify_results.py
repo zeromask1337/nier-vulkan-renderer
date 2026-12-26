@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 """Check every presentation window in the validation kit and emit summary tables."""
+if __name__ == "__main__":
+    from pathlib import Path
+    if Path(__file__).with_name("devbench_guard.py").is_file():
+        from devbench_guard import require_devbench
+        require_devbench()
+
 from pathlib import Path
 from statistics import mean, median
 import csv

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Steam launch option: "/absolute/path/to/run.sh" %command%
 set -eu
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 mode=${NIER_SHADING:-full}
 if [ "$#" -eq 0 ]; then

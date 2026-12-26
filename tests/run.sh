@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 cd "$(dirname "$0")/.."
 # Keep the original post shader fixtures byte-exact. ao_v3 tests all modes separately.
 export NIER_AO_V3=0 NIER_AO_TAPS=0

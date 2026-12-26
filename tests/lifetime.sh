@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
+    guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
+    if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
+fi
 out=$(realpath -m "$1")
 mkdir -p "$out"
 cd "$(dirname "$0")"
