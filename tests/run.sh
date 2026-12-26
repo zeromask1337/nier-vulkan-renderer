@@ -5,6 +5,9 @@ cd "$(dirname "$0")/.."
 export NIER_AO_V3=0 NIER_AO_TAPS=0
 export NIER_SHADING_EXT=0 NIER_R26_EXT=0 NIER_PARTICLES_EXT=0 NIER_FSR_OPTS=0
 unset NIER_MSAA NIER_FOG NIER_EFFECT_FOG_ALIAS
+if [[ ${NVR_CCACHE:-0} == 1 ]]; then
+    source tools/ccache.sh
+fi
 python3 -B tests/test_route.py
 python3 -B tests/test_analysis.py
 python3 -B tests/test_menu.py
@@ -12,9 +15,20 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 ./build.sh "$temp"
 ./bridge/build-layer.sh "$temp/bridge"
-flags=(-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
-       -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror
-       -Isrc -Ibridge/src -I"$temp" -I"$temp/bridge" -Ibridge/shading/src)
+flags=(-std=c++20 -O1 -g "-fsanitize=address,undefined" -fno-sanitize-recover=all
+       -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror)
+compile_test() {
+    local name=$1 cxx=${CXX:-g++} root=$PWD
+    shift
+    if [[ ${NVR_CCACHE:-0} == 1 ]]; then
+        nvr_compile "$temp" "$root/tests/$name.cpp" "$name.o" "${flags[@]}" "$@" -pthread \
+            -I"$root/src" -I"$root/bridge/src" -I. -Ibridge -I"$root/bridge/shading/src"
+        "$cxx" -fsanitize=address,undefined "$temp/$name.o" -o "$temp/$name" -l:libcrypto.so.3 -pthread
+    else
+        "$cxx" "${flags[@]}" -Isrc -Ibridge/src -I"$temp" -I"$temp/bridge" -Ibridge/shading/src \
+            "$@" "tests/$name.cpp" -o "$temp/$name" -l:libcrypto.so.3 -pthread
+    fi
+}
 post=()
 geometry=()
 extra=()
@@ -45,7 +59,7 @@ for test in modes device vertex bilateral contour distortion palette probes spat
     echo "Testing $test"
     math=()
     case "$test" in r26_probe|r26_light|post_math|ao_math) math=(-ffp-contract=off -march=native);; esac
-    "${CXX:-g++}" "${flags[@]}" "${math[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
+    compile_test "$test" "${math[@]}"
     case "$test" in
         bloom) "$temp/$test" "$NVR_TEST_BLOOM"/{displayVS,BLOOM_BASE}.spv ;;
         coarse_runtime) "$temp/$test" "${NVR_TEST_C2_READER:?supply a live reader}" "$NVR_TEST_C2_WRITER" ;;
@@ -108,7 +122,7 @@ chmod +x "$temp/NieRAutomata.exe"
 env -u VK_INSTANCE_LAYERS SteamAppId=524220 ./run.sh "$temp/NieRAutomata.exe"
 echo "PASS fresh shaders, launch options and unsupported launch guards"
 echo "Testing ao_v3 and ao_taps"
-"${CXX:-g++}" "${flags[@]}" tests/ao_v3.cpp -o "$temp/ao_v3" -l:libcrypto.so.3 -pthread
+compile_test "ao_v3"
 "$temp/ao_v3" "${NVR_TEST_POST:-}" "$temp"
 for target in vulkan1.2 vulkan1.3; do
     for binary in "$temp"/{v3/,v32/,bridge/,coarse/,}*.spv; do
@@ -128,7 +142,7 @@ if [[ -n ${NVR_TEST_V32:-} ]]; then
     mkdir "$temp/new"
     for test in v32_shading v32_particles; do
         echo "Testing $test"
-        "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
+        compile_test "$test"
         SteamAppId=524220 NIER_SCENE=1 NVR_SCREEN_MENU=1 NIER_FSR_ATTENUATION=1 \
             "$temp/$test" "$NVR_TEST_V32" "$temp/new"
     done
@@ -146,7 +160,7 @@ fi
 mkdir "$temp/v33"
 for test in v33_effects v33_fog; do
     echo "Testing $test"
-    "${CXX:-g++}" "${flags[@]}" "tests/$test.cpp" -o "$temp/$test" -l:libcrypto.so.3 -pthread
+    compile_test "$test"
     "$temp/$test" "${NVR_TEST_V33:-}" "$temp/v33"
 done
 python3 -B tests/validate_spv.py "$temp"
