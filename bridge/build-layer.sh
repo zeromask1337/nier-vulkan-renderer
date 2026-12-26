@@ -11,6 +11,13 @@ cd "$(dirname "$0")/shading"
 out=${1:-build}
 mkdir -p "$out"
 python3 -B ../kernels.py --output "$out"
-"${CXX:-g++}" -std=c++17 -O2 -Wall -Wextra -Wpedantic -fPIC -shared -pthread -Wl,-z,defs \
-    -Wl,-z,relro,-z,now -I"$out" src/layer.cpp -o "$out/nier.so" -l:libcrypto.so.3
+flags=(-std=c++17 -O2 -Wall -Wextra -Wpedantic -fPIC -pthread)
+if [[ ${NVR_CCACHE:-0} == 1 ]]; then
+    # shellcheck source=tools/ccache.sh
+    source ../../tools/ccache.sh
+    nvr_cached_layer "$out" nier.so "${flags[@]}"
+else
+    "${CXX:-g++}" "${flags[@]}" -shared -Wl,-z,defs,-z,relro,-z,now \
+        -I"$out" src/layer.cpp -o "$out/nier.so" -l:libcrypto.so.3
+fi
 cp nier.json "$out/nier.json"

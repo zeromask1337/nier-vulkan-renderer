@@ -17,6 +17,14 @@ Use a Linux x86-64 environment with Bash, Python 3, a C++20 compiler, Vulkan hea
 
 The last command prints the Steam launch option for this checkout. You need your own Steam installation of the game. Back up your saves before testing. Remove the launch option to return to the stock game.
 
+For repeated native builds or CPU tests, install ccache and prefix the command
+with `NVR_CCACHE=1`. For example, run `NVR_CCACHE=1 ./tests/run.sh` after
+preparing the usual test inputs. Both layers and the C++ tests in that script
+can reuse compiled objects. The first run populates the cache. Each run still
+generates and validates shaders, links the binaries and executes the tests.
+Use an absolute `CCACHE_DIR` if overriding ccache's default directory. Leave
+the option unset for independent clean builds.
+
 This source tree excludes game files, prebuilt executables, local captures and benchmark archives. The [benchmark report](REPORT.md) covers an earlier build. Packaging scripts and lab notes may reference historical releases or external test data.
 
 ## Display settings

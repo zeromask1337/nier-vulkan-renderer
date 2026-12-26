@@ -12,8 +12,13 @@ mkdir -p "$out"
 python3 -B tools/compile.py "$out"
 python3 -B tools/contour.py "$out"
 python3 -B tools/linear.py "$out"
-flags=()
+flags=(-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread)
 if [[ ${NVR_LAB:-0} == 1 ]]; then flags+=(-DNVR_LAB); fi
-"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fPIC -shared -pthread \
-    -Wl,-z,defs,-z,relro,-z,now "${flags[@]}" -I"$out" src/layer.cpp -o "$out/nvr.so" -l:libcrypto.so.3
+if [[ ${NVR_CCACHE:-0} == 1 ]]; then
+    source tools/ccache.sh
+    nvr_cached_layer "$out" nvr.so "${flags[@]}"
+else
+    "${CXX:-g++}" "${flags[@]}" -shared -Wl,-z,defs,-z,relro,-z,now \
+        -I"$out" src/layer.cpp -o "$out/nvr.so" -l:libcrypto.so.3
+fi
 cp nvr.json "$out/"
