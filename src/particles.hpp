@@ -2,7 +2,7 @@
 #include "material.hpp"
 #include "msaa.hpp"
 #include "particle_work.hpp"
-#ifndef NVR_REPLAY
+#if !defined(NVR_REPLAY) && !defined(NVR_SPRITE_BRIDGE)
 #include "shaders.hpp"
 #endif
 #include <cstdlib>
@@ -212,7 +212,7 @@ struct Particles {
                     }
                     continue;
                 }
-#ifndef NVR_REPLAY
+#if !defined(NVR_REPLAY) && !defined(NVR_SPRITE_BRIDGE)
                 pixel=*m;
                 if(veil) {
                     pixel.pCode=shaders::mist;

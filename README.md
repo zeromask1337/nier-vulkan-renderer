@@ -56,6 +56,12 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 
 ## Controls for diagnosis
 
+**Ordered sprite batching** is experimental and off by default. To try it, rebuild the DXVK bridge and the native layer, then prefix the Steam launcher command with `NIER_SPRITE_BATCH=pack`. The tested configuration uses native 2560×1440, 8× MSAA, FSR Off and `NIER_HDR=full`. The renderer combines up to 16 adjacent compatible sprites in their original blend order. It retains the original draws if a group cannot be rendered safely. Performance varies by scene. Remove the setting or use `off` to disable it.
+
+For diagnosis, `NIER_SPRITE_BATCH=trace` estimates grouping opportunities. `NIER_SPRITE_BATCH=replay` collects groups and executes their original draws. Neither mode submits packed draws.
+
+**Combined particle preset** is independent of sprite batching. Set `NIER_PARTICLE_PRESET=combined` to request both the early alpha test and the UV optimization together with selective half-resolution fog. This sets defaults of `NIER_PARTICLE_WORK=both` and `NIER_PARTICLE_HALF=all`. Individual overrides take precedence. To use the preset with batching, set `NIER_PARTICLE_PRESET=combined NIER_SPRITE_BATCH=pack`.
+
 **Selective half-resolution particles** are experimental and off by default. For the Full profile at native 2560×1440 with 8× MSAA and FSR Off, set `NIER_HDR=full NIER_PARTICLE_WORK=off NIER_PARTICLE_HALF=all` before the launcher command. Keep `NIER_PARTICLES_EXT=2` at its default. This moves only the matched 36-index fog material to a 1280×720 single-sample surface. The game keeps its full-size scene, HUD and other particles. The separate `NIER_FOG` setting controls volumetric fog.
 
 The renderer blends consecutive matching draws together and uses scene depth to reconstruct the edges. Thin objects can lose some mist or show a halo, and texture detail can change. Set `NIER_PARTICLE_HALF=off` or remove the override to restore full-resolution particles. For diagnostics, `first`, `second` and `third` select a single group per rendering scope. The group numbers can change as the camera moves.

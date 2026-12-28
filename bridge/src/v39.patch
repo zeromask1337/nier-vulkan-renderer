@@ -1,0 +1,314 @@
+--- a/src/d3d11/d3d11_buffer.h
++++ b/src/d3d11/d3d11_buffer.h
+@@ -3,1 +3,2 @@
+-#include "nier_stream.h"
++#include "nier_stream.h"
++#include "nier_sprite_geometry.h"
+@@ -77,1 +78,2 @@
+-    bool spriteKnown = false;
++    bool spriteKnown = false;
++    nier_sprite::GeometrySource spriteSource;
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -193,1 +193,2 @@
+-          desc.ByteWidth==16 && pInitialData->pSysMem && nier_sprite::trace()) {
++          desc.ByteWidth==16 && pInitialData->pSysMem &&
++          (nier_sprite::trace() || nier_sprite::mode()!=nier_sprite::Mode::Off)) {
+@@ -197,1 +198,5 @@
+-      if (scene && desc.Usage == D3D11_USAGE_DYNAMIC && desc.BindFlags == D3D11_BIND_CONSTANT_BUFFER &&
++      if (track && (desc.BindFlags & (D3D11_BIND_INDEX_BUFFER|D3D11_BIND_VERTEX_BUFFER)) &&
++          nier_sprite::mode()!=nier_sprite::Mode::Off)
++        buffer->spriteSource.capture(pInitialData->pSysMem,
++          desc.ByteWidth>nier_sprite::GeometrySource::limit ? 512u : desc.ByteWidth);
++      if (scene && desc.Usage == D3D11_USAGE_DYNAMIC && desc.BindFlags == D3D11_BIND_CONSTANT_BUFFER &&
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -992,1 +992,53 @@
+-    nier_sprite::Probe m_sprite;
++    nier_sprite::Probe m_sprite;
++
++    // These are the only commands allowed between two packet members.
++    // They execute in normal order regardless of the eventual draw choice.
++    template<typename Cmd>
++    void emitSpriteBind(bool seed,bool allowed,Cmd&& cmd) {
++      if constexpr (!IsDeferred) {
++        if (unlikely(m_sprite.active && allowed && m_sprite.group)) {
++          auto open=std::move(m_sprite.group);
++          auto epoch=m_sprite.epoch;
++          emitSeedBind(seed,std::forward<Cmd>(cmd));
++          if (epoch==m_sprite.epoch)m_sprite.group=std::move(open);
++          return;
++        }
++      }
++      emitSeedBind(seed,std::forward<Cmd>(cmd));
++    }
++
++    bool recordSprite(const VkDrawIndexedIndirectCommand& draw,unsigned variant) {
++      nier_sprite::Quad q;
++      uint32_t selector{};
++      if (m_candidate || m_prefix || m_plan || m_quad || m_twin || m_sceneCopy ||
++          !m_sprite.collect(m_state,draw,m_depth.queries,variant,
++            D3D11ShaderType::eVertex,D3D11ShaderType::ePixel,q,selector)) {
++        m_sprite.group.reset();
++        return false;
++      }
++      auto open=std::move(m_sprite.group);
++      if (open && open->count<nier_sprite::Batch::limit && open->layout.sameLayout(q)) {
++        auto command=[open,draw,index=open->count](DxvkContext* ctx){
++          nier_sprite::execute(ctx,*open,index,draw);
++        };
++        // Never mutate the packet until the continuation is in the very
++        // same unpublished chunk. Failure starts a separate packet.
++        if (m_csChunk->push(command)) {
++          open->append(q,selector);
++          m_sprite.group=std::move(open);
++          m_sprite.unfinished=false;
++          ++nier_sprite::stats.queued;
++          return true;
++        }
++      }
++      try {open=std::make_shared<nier_sprite::Batch>();}
++      catch (const std::bad_alloc&) {++nier_sprite::stats.allocation;return false;}
++      if (!open->append(q,selector))return false;
++      EmitCs<true,false,false,true>([open,draw](DxvkContext* ctx){
++        nier_sprite::execute(ctx,*open,0,draw);
++      });
++      m_sprite.group=std::move(open);
++      m_sprite.unfinished=false;
++      ++nier_sprite::stats.queued;
++      return true;
++    }
+@@ -1469,1 +1521,2 @@
+-    void EmitCs(Cmd&& command) {
++    void EmitCs(Cmd&& command) {
++      if constexpr (!IsDeferred) if (unlikely(m_sprite.active)) m_sprite.group.reset();
+@@ -1500,1 +1553,2 @@
+-    void EmitCsCmd(D3D11CmdType type, size_t count, Cmd&& command) {
++    void EmitCsCmd(D3D11CmdType type, size_t count, Cmd&& command) {
++      if constexpr (!IsDeferred) if (unlikely(m_sprite.active)) m_sprite.group.reset();
+@@ -1528,1 +1582,2 @@
+-    void FlushCsChunk() {
++    void FlushCsChunk() {
++      if constexpr (!IsDeferred) if (unlikely(m_sprite.active)) m_sprite.group.reset();
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -930,1 +930,1 @@
+-    if (unlikely(m_sprite.enabled)) m_sprite.end([](const auto& text){ Logger::info(text); });
++    if (unlikely(m_sprite.enabled || m_sprite.active)) m_sprite.end([](const auto& text){ Logger::info(text); });
+@@ -1033,1 +1033,2 @@
+-  void D3D11ImmediateContext::EmitCsChunk(DxvkCsChunkRef&& chunk) {
++  void D3D11ImmediateContext::EmitCsChunk(DxvkCsChunkRef&& chunk) {
++    if (unlikely(m_sprite.active)) m_sprite.publish();
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -4931,1 +4931,3 @@
+-      if (unlikely(m_sprite.enabled)) m_sprite.begin(draw.indexCount);
++      if (unlikely(m_sprite.enabled)) m_sprite.begin(draw.indexCount);
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.active)) m_sprite.startDraw(draw.indexCount);
+@@ -5061,1 +5063,3 @@
+-    if (m_csDataType == D3D11CmdType::DrawIndexed && m_litBatch==variant) {
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.active) && draw.indexCount==4 && recordSprite(draw,variant))return;
++    if (m_csDataType == D3D11CmdType::DrawIndexed && m_litBatch==variant) {
+@@ -5348,4 +5352,4 @@
+-      emitSeedBind(true,[
+-        cSlotId       = Slot,
+-        cBufferSlice  = pBuffer->GetBufferSlice(Offset),
+-        cStride       = Stride
++      emitSpriteBind(true,pBuffer->spriteSource.size()!=0,[
++        cSlotId       = Slot,
++        cBufferSlice  = pBuffer->GetBufferSlice(Offset),
++        cStride       = Stride
+@@ -5493,4 +5497,6 @@
+-      emitSeedBind(ShaderStage==D3D11ShaderType::eVertex && Slot==11,[
+-        cSlotId      = slotId,
+-        cStage       = GetShaderStage(ShaderStage),
+-        cBufferSlice = pBuffer->GetBufferSlice(16 * Offset, 16 * Length)
++      emitSpriteBind(ShaderStage==D3D11ShaderType::eVertex && Slot==11,
++          Slot==1 && pBuffer->spriteKnown && (ShaderStage==D3D11ShaderType::eVertex ||
++          ShaderStage==D3D11ShaderType::ePixel),[
++        cSlotId      = slotId,
++        cStage       = GetShaderStage(ShaderStage),
++        cBufferSlice = pBuffer->GetBufferSlice(16 * Offset, 16 * Length)
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -148,1 +148,7 @@
+-dxvk_lib = static_library('dxvk', dxvk_src, glsl_generator.process(dxvk_shaders), dxvk_version,
++sprite_lib = static_library('nier_sprite', 'nier_sprite_pipeline.cpp',
++  override_options : [ 'cpp_std=c++20' ],
++  include_directories : [ dxvk_include_path ],
++  dependencies : [ vkcommon_dep, cpp.find_library('advapi32') ],
++)
++
++dxvk_lib = static_library('dxvk', dxvk_src, glsl_generator.process(dxvk_shaders), dxvk_version,
+@@ -149,1 +155,1 @@
+-  link_with           : [ util_lib, spirv_lib, wsi_lib ],
++  link_with           : [ util_lib, spirv_lib, wsi_lib, sprite_lib ],
+--- a/src/dxvk/dxvk_graphics.h
++++ b/src/dxvk/dxvk_graphics.h
+@@ -511,1 +511,9 @@
+-    ~DxvkGraphicsPipeline();
++    ~DxvkGraphicsPipeline();
++
++    VkPipeline spriteVariant(VkPipeline original) const {
++      if (!m_spriteReady.load(std::memory_order_acquire)) return VK_NULL_HANDLE;
++      std::lock_guard lock(m_spriteMutex);
++      for (const auto& pair:m_spritePrograms)
++        if (pair.first==original) return pair.second;
++      return VK_NULL_HANDLE;
++    }
+@@ -649,1 +657,4 @@
+-    dxvk::mutex                                   m_fastMutex;
++    dxvk::mutex                                   m_fastMutex;
++    mutable dxvk::mutex m_spriteMutex;
++    mutable std::atomic<bool> m_spriteReady{false};
++    mutable std::vector<std::pair<VkPipeline,VkPipeline>> m_spritePrograms;
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -13,1 +13,6 @@
+-#include "nier_effects.h"
++#include "nier_effects.h"
++#include "../d3d11/nier_sprite_batch.h"
++namespace dxvk::nier_sprite {
++  VkPipeline compile(VkDevice, PFN_vkCreateGraphicsPipelines, PFN_vkDestroyPipeline,
++      const VkGraphicsPipelineCreateInfo&) noexcept;
++}
+@@ -1655,1 +1660,17 @@
+-    return std::make_pair(vr, pipeline);
++    if (nier_sprite::mode()==nier_sprite::Mode::Pack && m_shaders.vs && m_shaders.fs &&
++        m_shaders.vs->debugName()=="vs.c49e185220c3d34734d9bed26a3039f8" &&
++        m_shaders.fs->debugName()=="fs.75668fce923df1e3de39163831d7b588") {
++      auto extra=nier_sprite::compile(vk->device(),vk->vkCreateGraphicsPipelines,vk->vkDestroyPipeline,info);
++      if (extra) {
++        try {
++          std::lock_guard lock(m_spriteMutex);
++          m_spritePrograms.emplace_back(pipeline,extra);
++          m_spriteReady.store(true,std::memory_order_release);
++          ++nier_sprite::stats.programs;
++        } catch (const std::bad_alloc&) {
++          this->destroyVulkanPipeline(extra);
++          ++nier_sprite::stats.pipelineFailed;
++        }
++      } else ++nier_sprite::stats.pipelineFailed;
++    }
++    return std::make_pair(vr, pipeline);
+@@ -1671,1 +1692,4 @@
+-  void DxvkGraphicsPipeline::destroyOptimizedPipelines() {
++  void DxvkGraphicsPipeline::destroyOptimizedPipelines() {
++    for (const auto& pair:m_spritePrograms)this->destroyVulkanPipeline(pair.second);
++    m_spritePrograms.clear();
++    m_spriteReady.store(false,std::memory_order_release);
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -20,1 +20,2 @@
+-namespace dxvk {
++namespace dxvk {
++  namespace nier_sprite { struct Batch; }
+@@ -856,1 +857,3 @@
+-    void drawIndexed(
++    bool drawSpriteBatch(const nier_sprite::Batch& packet);
++
++    void drawIndexed(
+@@ -1747,1 +1750,5 @@
+-    uint64_t m_passEpoch=0, m_skippedSeeds=0, m_seedRejected=0;
++    uint64_t m_passEpoch=0, m_skippedSeeds=0, m_seedRejected=0;
++    VkPipeline m_spriteBase = VK_NULL_HANDLE;
++    struct SpritePage : RcObject { Rc<DxvkBuffer> data; };
++    std::array<Rc<SpritePage>,8> m_spritePages;
++    uint32_t m_spritePage=0,m_spriteOffset=0;
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -11,1 +11,2 @@
+-#include "nvr_wind.h"
++#include "nvr_wind.h"
++#include "../d3d11/nier_sprite_batch.h"
+@@ -2120,1 +2121,81 @@
+-  void DxvkContext::drawIndexedIndirect(
++  bool DxvkContext::drawSpriteBatch(const nier_sprite::Batch& packet) {
++    auto& stats=nier_sprite::stats;
++    const auto& q=packet.layout;
++    if (m_recordSeed || m_seedFilter || m_distanceClear || m_fxSource ||
++        (m_slice.active!=15 && m_slice.accepted && m_slice.plan) ||
++        packet.count<2 || packet.count>nier_sprite::Batch::limit ||
++        !this->commitGraphicsState<true,false>() || !m_state.gp.pipeline ||
++        !m_flags.test(DxvkContextFlag::GpDynamicVertexStrides) ||
++        this->needsDrawBarriers() || q.count!=m_state.gp.state.il.bindingCount()) {
++      ++stats.unsafe;
++      return false;
++    }
++    auto variant=m_state.gp.pipeline->spriteVariant(m_spriteBase);
++    if (!variant) {++stats.noProgram;return false;}
++    for (uint32_t j=0;j<q.count;++j) {
++      auto slot=m_state.gp.state.ilBindings[j].binding();
++      if (slot!=q.streams[j].slot || m_state.vi.vertexStrides[slot]!=q.streams[j].stride) {
++        ++stats.unsafe;
++        return false;
++      }
++    }
++
++    // Suballocate nonoverlapping host-coherent ranges. A page may be
++    // rewound only after the last command list referencing it retires.
++    constexpr uint32_t capacity=512*1024;
++    const uint32_t bytes=(packet.byteSize()+63u)&~63u;
++    if (!m_spritePages[m_spritePage] || m_spriteOffset+bytes>capacity) {
++      bool found=false;
++      for (uint32_t j=0;j<m_spritePages.size();++j) {
++        auto slot=(m_spritePage+j+1)%m_spritePages.size();
++        auto& next=m_spritePages[slot];
++        if (next && !nvr30::retired(*next))continue;
++        if (!next) {
++          try {
++            DxvkBufferCreateInfo info{};
++            info.size=capacity;
++            info.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
++            info.stages=VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
++            info.access=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT;
++            info.debugName="NVR ordered sprite geometry";
++            Rc<SpritePage> page(new SpritePage());
++            page->data=m_device->createBuffer(info,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++            if (!page->data || !page->data->mapPtr(0))break;
++            next=std::move(page);
++          } catch (const DxvkError&) {break;}
++            catch (const std::bad_alloc&) {break;}
++        }
++        m_spritePage=slot;
++        m_spriteOffset=0;
++        found=true;
++        break;
++      }
++      if (!found){++stats.arena;return false;}
++    }
++    const auto& page=m_spritePages[m_spritePage];
++    auto region=page->data->getSliceInfo(m_spriteOffset,bytes);
++    packet.pack(static_cast<uint8_t*>(page->data->mapPtr(m_spriteOffset)));
++    m_spriteOffset+=bytes;
++    m_cmd->track(page);
++    constexpr uint32_t n=nier_sprite::Quad::maxStreams;
++    VkBuffer buffers[n];
++    VkDeviceSize offsets[n],lengths[n],strides[n];
++    for(uint32_t j=0;j<q.count;++j) {
++      buffers[j]=region.buffer;
++      offsets[j]=region.offset+packet.count*q.streams[j].offset;
++      lengths[j]=packet.count*4*q.streams[j].stride;
++      strides[j]=q.streams[j].stride;
++    }
++    VkDeviceSize pos=region.offset+packet.selectorOffset(),len=packet.count*16u,stride=4;
++    m_cmd->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,variant);
++    m_cmd->cmdBindVertexBuffers(0,q.count,buffers,offsets,lengths,strides);
++    m_cmd->cmdBindVertexBuffers(n,1,&region.buffer,&pos,&len,&stride);
++    m_cmd->cmdBindIndexBuffer2(region.buffer,region.offset+packet.indexOffset(),10*packet.count,VK_INDEX_TYPE_UINT16);
++    m_cmd->cmdDrawIndexed(5*packet.count-1,1,0,0,0);
++    m_cmd->addStatCtr(DxvkStatCounter::CmdDrawCalls,1u);
++    m_cmd->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,m_spriteBase);
++    m_flags.set(DxvkContextFlag::GpDirtyVertexBuffers,DxvkContextFlag::GpDirtyIndexBuffer);
++    return true;
++  }
++
++  void DxvkContext::drawIndexedIndirect(
+@@ -7911,2 +7992,3 @@
+-    m_cmd->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,
+-      VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineInfo.handle);
++    m_cmd->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,
++      VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineInfo.handle);
++    m_spriteBase=pipelineInfo.handle;

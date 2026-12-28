@@ -13,6 +13,13 @@ python3 -B tools/compile.py "$temp/composite"
 "${CXX:-g++}" -std=c++20 -O2 -Isrc -I"$temp/composite" tests/half_composite_gpu.cpp \
     -l:libvulkan.so.1 -o "$temp/half_composite_gpu"
 "$temp/half_composite_gpu"
+for stage in vert frag; do
+    glslangValidator -V --target-env vulkan1.2 "tests/sprite_gpu.$stage" -o "$temp/sprite_$stage.spv"
+    spirv-val --target-env vulkan1.2 "$temp/sprite_$stage.spv"
+    glslangValidator -V --target-env vulkan1.2 "tests/sprite_gpu.$stage" --vn "sprite_$stage" -o "$temp/sprite_$stage.hpp"
+done
+"${CXX:-g++}" "${flags[@]}" -Ibridge/src -I"$temp" tests/sprite_gpu.cpp -l:libvulkan.so.1 -o "$temp/sprite_gpu"
+"$temp/sprite_gpu"
 glslangValidator -V --target-env vulkan1.2 -S comp temporal/motion.comp -o "$temp/motion.spv"
 spirv-val --target-env vulkan1.2 "$temp/motion.spv"
 glslangValidator -V --target-env vulkan1.2 -S comp temporal/motion.comp --vn nvr_motion -o "$temp/fsr_motion.hpp"

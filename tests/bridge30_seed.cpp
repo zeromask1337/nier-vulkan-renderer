@@ -1,4 +1,5 @@
 #include "nvr30.h"
+#include "../d3d11/nier_sprite.h"
 #include <cstdio>
 #include <cassert>
 #include <memory>
@@ -114,6 +115,7 @@ struct Recorder {
   dxvk::DxvkCsDataBlock* m_csData=nullptr;
   D3D11CmdType m_csDataType=D3D11CmdType::None;
   unsigned m_litBatch=0;
+  dxvk::nier_sprite::Probe m_sprite;
 #include "emit.inc"
 #include "original.inc"
   void BatchDrawIndexed(const Command& draw){
@@ -121,6 +123,9 @@ struct Recorder {
 #include "batch.inc"
   }
   void run(bool once,unsigned group,size_t expected){
+    // This extract starts after shader matching. Exercise both outcomes.
+    assert(m_sprite.enabled);
+    m_sprite.have=once;
     DxvkContext ctx;
     ctx.identity.depth=reinterpret_cast<VkImage>(1);
     chunk.init(dxvk::DxvkCsChunkFlag::SingleUse);
@@ -142,6 +147,7 @@ struct Recorder {
       hi=reinterpret_cast<uintptr_t>(m_csData->at(m_csData->count()));
     }
     assert(hi-lo+sizeof(dxvk::DxvkCsDataCmd<decltype(current),Command>)==expected);
+    assert(m_sprite.appended==(once ? 400-400/group : 0));
     chunk.executeAll(&ctx);
     assert(ctx.draws==25 && ctx.retained==(once?375:400) && !ctx.hasSeedFilter());
   }
@@ -170,6 +176,7 @@ static void chunks(){
   puts("PASS 80 range rejects, 0 identity calls, next prefix clears stale tokens");
 }
 int main(){
+  setenv("NIER_SPRITE_BATCH","trace",1);
   chunks();
   for(unsigned fault=0;fault<=3;fault++){
     DxvkContext ctx;

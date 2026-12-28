@@ -4,6 +4,7 @@
 #include "nier_surface.h"
 #include "nier_effects.h"
 #include "particle_work_cases.hpp"
+#include "sprite_shader_cases.hpp"
 using namespace nvr;
 
 struct Pipeline {
@@ -148,6 +149,7 @@ static void mixedEffects(const fs::path& out){
             setenv("NIER_PARTICLES_EXT","2",1);
             Particles sprite;
             assert(sprite.prepare(a.p));
+            if(effect==&Particles::effects[0])sprite_cases::replay(sprite.code,a.data[1],out);
             assert(sprite.model.pStages[1].pNext==&a.m[1]);
             assert(sprite.model.pMultisampleState==&a.ms && sprite.model.pNext==&a.rendering);
             for(auto name:{"alpha","grid","both","invalid"}){

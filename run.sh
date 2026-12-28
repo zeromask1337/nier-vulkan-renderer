@@ -50,6 +50,23 @@ case "${NIER_HDR:-full}" in
     full|coverage|direct|effects) ;;
     *) echo "NIER_HDR accepts full, coverage, direct or effects" >&2; exit 2 ;;
 esac
+case "${NIER_PARTICLE_PRESET:-off}" in
+    off) ;;
+    combined)
+        # Individual overrides still win. Keep the ordinary full-screen composite.
+        export NIER_PARTICLE_WORK="${NIER_PARTICLE_WORK:-both}"
+        export NIER_PARTICLE_HALF="${NIER_PARTICLE_HALF:-all}"
+        ;;
+    *) echo "NIER_PARTICLE_PRESET accepts off or combined" >&2; exit 2 ;;
+esac
+case "${NIER_PARTICLE_WORK:-off}" in
+    off|alpha|grid|both) ;;
+    *) echo "NIER_PARTICLE_WORK accepts off, alpha, grid or both" >&2; exit 2 ;;
+esac
+case "${NIER_SPRITE_BATCH:-off}" in
+    off|trace|replay|pack) ;;
+    *) echo "NIER_SPRITE_BATCH accepts off, trace, replay or pack" >&2; exit 2 ;;
+esac
 case "${NIER_PARTICLE_HALF:-off}" in
     off|0|all|1|first|second|third) ;;
     *) echo "NIER_PARTICLE_HALF accepts off, all, first, second or third" >&2; exit 2 ;;

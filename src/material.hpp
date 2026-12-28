@@ -2,7 +2,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#ifdef NVR_SPRITE_BRIDGE
+#include <windows.h>
+#include <wincrypt.h>
+#else
 #include <openssl/sha.h>
+#endif
 #include <string_view>
 
 namespace nvr {
@@ -16,9 +21,25 @@ inline constexpr std::array<std::string_view, 3> vertexIds{
 inline constexpr std::string_view fragmentId =
     "4e3982d0c3fbefbcb674ac4921bd99aad036132983b66e8f5682c8696c6daebc";
 inline auto digest(const void* ptr, size_t size) noexcept {
-    unsigned char hash[SHA256_DIGEST_LENGTH]{};
+    unsigned char hash[32]{};
     std::array<char, 65> result{};
+#ifdef NVR_SPRITE_BRIDGE
+    // The Windows bridge has no native OpenSSL dependency. Match the very
+    // same Vulkan modules in both builds, or decline the optional variant.
+    HCRYPTPROV provider{};
+    HCRYPTHASH object{};
+    DWORD length=sizeof(hash);
+    if(size>UINT32_MAX || !CryptAcquireContextW(&provider,nullptr,nullptr,PROV_RSA_AES,CRYPT_VERIFYCONTEXT))
+        return result;
+    bool ok=CryptCreateHash(provider,CALG_SHA_256,0,0,&object) &&
+        CryptHashData(object,static_cast<const BYTE*>(ptr),DWORD(size),0) &&
+        CryptGetHashParam(object,HP_HASHVAL,hash,&length,0) && length==sizeof(hash);
+    if(object)CryptDestroyHash(object);
+    CryptReleaseContext(provider,0);
+    if(ok) {
+#else
     if (SHA256(static_cast<const unsigned char*>(ptr), size, hash)) {
+#endif
         const char* digits="0123456789abcdef";
         for (size_t i=0; i<sizeof(hash); ++i) {
             result[2*i] = digits[hash[i] >> 4];

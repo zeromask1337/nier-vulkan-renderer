@@ -1,0 +1,94 @@
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -5,1 +5,2 @@
+-#include "nier_transform_cache.h"
++#include "nier_transform_cache.h"
++#include "nier_sprite.h"
+@@ -990,1 +991,2 @@
+-    unsigned m_materialStats[4]={};
++    unsigned m_materialStats[4]={};
++    nier_sprite::Probe m_sprite;
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -1178,2 +1178,4 @@
+-  void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawAuto() {
+-    D3D10DeviceLock lock = LockContext();
++  void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawAuto() {
++    D3D10DeviceLock lock = LockContext();
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.enabled)) m_sprite.split();
+@@ -1301,4 +1303,6 @@
+-  void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawIndexedInstancedIndirect(
+-          ID3D11Buffer*   pBufferForArgs,
+-          UINT            AlignedByteOffsetForArgs) {
+-    D3D10DeviceLock lock = LockContext();
++  void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawIndexedInstancedIndirect(
++          ID3D11Buffer*   pBufferForArgs,
++          UINT            AlignedByteOffsetForArgs) {
++    D3D10DeviceLock lock = LockContext();
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.enabled)) m_sprite.split();
+@@ -1340,4 +1344,6 @@
+-  void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawInstancedIndirect(
+-          ID3D11Buffer*   pBufferForArgs,
+-          UINT            AlignedByteOffsetForArgs) {
+-    D3D10DeviceLock lock = LockContext();
++  void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawInstancedIndirect(
++          ID3D11Buffer*   pBufferForArgs,
++          UINT            AlignedByteOffsetForArgs) {
++    D3D10DeviceLock lock = LockContext();
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.enabled)) m_sprite.split();
+@@ -3942,2 +3948,4 @@
+-  void D3D11CommonContext<ContextType>::BatchDraw(
+-    const VkDrawIndirectCommand&            draw) {
++  void D3D11CommonContext<ContextType>::BatchDraw(
++    const VkDrawIndirectCommand&            draw) {
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.enabled)) m_sprite.split();
+@@ -4920,2 +4928,4 @@
+-  void D3D11CommonContext<ContextType>::BatchDrawIndexed(
+-    const VkDrawIndexedIndirectCommand&     draw) {
++  void D3D11CommonContext<ContextType>::BatchDrawIndexed(
++    const VkDrawIndexedIndirectCommand&     draw) {
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.enabled)) m_sprite.begin(draw.indexCount);
+@@ -5047,1 +5057,5 @@
+-    if (m_csDataType == D3D11CmdType::DrawIndexed && m_litBatch==variant) {
++    if constexpr (!IsDeferred)
++      if (unlikely(m_sprite.enabled) && draw.indexCount==4)
++        m_sprite.observe(m_state,draw,m_depth.queries,variant,m_csChunk.operator->(),
++          D3D11ShaderType::eVertex,D3D11ShaderType::ePixel);
++    if (m_csDataType == D3D11CmdType::DrawIndexed && m_litBatch==variant) {
+@@ -5051,1 +5065,3 @@
+-        recordOriginal(drawInfo,draw);
++        if constexpr (!IsDeferred)
++          if (unlikely(m_sprite.enabled && m_sprite.have)) ++m_sprite.appended;
++        recordOriginal(drawInfo,draw);
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -927,3 +927,4 @@
+-  void D3D11ImmediateContext::EndFrame(
+-          Rc<DxvkLatencyTracker>      LatencyTracker) {
+-    D3D10DeviceLock lock = LockContext();
++  void D3D11ImmediateContext::EndFrame(
++          Rc<DxvkLatencyTracker>      LatencyTracker) {
++    D3D10DeviceLock lock = LockContext();
++    if (unlikely(m_sprite.enabled)) m_sprite.end([](const auto& text){ Logger::info(text); });
+--- a/src/d3d11/d3d11_buffer.h
++++ b/src/d3d11/d3d11_buffer.h
+@@ -75,1 +75,3 @@
+-    uint8_t presentQuad = 0;
++    uint8_t presentQuad = 0;
++    uint32_t spriteSelector = 0;
++    bool spriteKnown = false;
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -191,1 +191,6 @@
+-        buffer->surfaceProfile=nier::surface::classify(pInitialData->pSysMem,desc.ByteWidth);
++        buffer->surfaceProfile=nier::surface::classify(pInitialData->pSysMem,desc.ByteWidth);
++      if (track && !desc.MiscFlags && desc.BindFlags==D3D11_BIND_CONSTANT_BUFFER &&
++          desc.ByteWidth==16 && pInitialData->pSysMem && nier_sprite::trace()) {
++        std::memcpy(&buffer->spriteSelector,pInitialData->pSysMem,sizeof(uint32_t));
++        buffer->spriteKnown=true;
++      }

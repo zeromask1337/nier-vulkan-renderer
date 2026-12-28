@@ -86,6 +86,10 @@ inline void halfReplay(const Code& src,const fs::path& out){
         Code base=src,half;
         if(snap)assert(work::rewrite(src,work::grid,base));
         assert(nvr::particle_half::rewrite(src,half));
+        // Sprite alpha rejection must not change the half-resolution fog code.
+        setenv("NIER_PARTICLE_WORK",snap?"both":"alpha",1);
+        Code combined;
+        assert(nvr::particle_half::rewrite(src,combined) && combined==half);
         assert(!nvr::particle_half::rewrite(half,rejected) && rejected==Code{42});
         check(half,false,false,snap?1:0);
         assert(half.size()==base.size()+20 && half[3]==base[3]+4);
