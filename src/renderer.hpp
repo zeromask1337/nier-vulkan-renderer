@@ -250,7 +250,7 @@ public:
         // Vulkan retains bound pipelines across rendering scopes.
         if(original) api.bind(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,original);
     }
-    void bind(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipeline original) {
+    VkPipeline bind(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipeline original) {
         VkPipeline selected=original;
         if(point==VK_PIPELINE_BIND_POINT_GRAPHICS) {
             std::lock_guard lock(guard);
@@ -280,6 +280,7 @@ public:
             }
         }
         api.bind(cmd,point,selected);
+        return selected;
     }
     void draw(VkCommandBuffer cmd,Indexed args) {
         if(activeScopes.load(std::memory_order_relaxed)) {

@@ -1,6 +1,7 @@
 #pragma once
 #include "material.hpp"
 #include "msaa.hpp"
+#include "particle_work.hpp"
 #ifndef NVR_REPLAY
 #include "shaders.hpp"
 #endif
@@ -43,9 +44,9 @@ struct Particles {
     };
     // These pairs all broadcast t27[cb1.x].color.w (stride 160, offset
     // 48) to location 1. The original FS multiplies its final finite alpha
-    // by that lane before demoting at <= 1e-4. Keep that FS verbatim.
+    // by that lane before demoting at <= 1e-4. Keep that FS by default.
     static constexpr Effect effects[]={
-        {vertex[1],"d23ca03f9f9143285a93bf264faf783569be79efb144c5c84eb8e302172dd92f",
+        {vertex[1],particle_work::sprite,
          VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,25,27},
         {"bcb1963ad38b5327251d6092abc332a7cd58ab7790a48358b4dbb3a9681de083",
          "cbadcbe07e739cec27fcce2db705ccf206374a9c18d764a508e7aba04ca65832",
@@ -59,7 +60,7 @@ struct Particles {
     static constexpr Effect extended[]={
         {effects[1].vs,"abd16ed83a5072879883d3c0ecc67833f567236202c5015f1a75c18b8de99ff7",
          VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,25,27},
-        {effects[1].vs,"f45ef52a6e697af7e7995679d9e68213d573dbdd154d401f8b27cea62b94f18f",
+        {effects[1].vs,particle_work::fog,
          VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,25,27},
         {effects[1].vs,"8edb58cd5892472b6a626f5e66b6ac13a1577a6b03277525ced24137435daa3d",
          VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,25,27},
@@ -67,6 +68,25 @@ struct Particles {
     static int extension() {
         auto opt=std::getenv("NIER_PARTICLES_EXT");
         return !opt || !std::strcmp(opt,"2") ? 2 : !std::strcmp(opt,"1") ? 1 : 0;
+    }
+    // The effects target keeps 8x raster coverage, with only 1x color.
+    // Preserve the bridge's alpha coverage modulation.
+    // Only vertices of sprites with exactly zero broadcast tint move.
+    static bool effectsLayout(const VkPipelineRenderingCreateInfo& r,
+                              const VkPipelineMultisampleStateCreateInfo& m) {
+        const char* hdr=std::getenv("NIER_HDR");
+        if(!hdr || std::strcmp(hdr,"effects") || m.rasterizationSamples!=VK_SAMPLE_COUNT_8_BIT ||
+           !r.pNext || !m.pNext ||
+           static_cast<const VkBaseInStructure*>(r.pNext)->sType!=VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV ||
+           static_cast<const VkBaseInStructure*>(m.pNext)->sType!=VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_MODULATION_STATE_CREATE_INFO_NV)
+            return false;
+        auto& samples=*static_cast<const VkAttachmentSampleCountInfoNV*>(r.pNext);
+        auto& mod=*static_cast<const VkPipelineCoverageModulationStateCreateInfoNV*>(m.pNext);
+        return !samples.pNext && samples.colorAttachmentCount==1 && samples.pColorAttachmentSamples &&
+            *samples.pColorAttachmentSamples==VK_SAMPLE_COUNT_1_BIT &&
+            samples.depthStencilAttachmentSamples==VK_SAMPLE_COUNT_8_BIT &&
+            !mod.pNext && !mod.flags && mod.coverageModulationMode==VK_COVERAGE_MODULATION_MODE_ALPHA_NV &&
+            !mod.coverageModulationTableEnable && !mod.coverageModulationTableCount;
     }
     static const Effect* match(std::string_view fs,const VkShaderModuleCreateInfo& vs,
                                const VkGraphicsPipelineCreateInfo& p,bool opt4){
@@ -77,8 +97,9 @@ struct Particles {
         auto m=p.pMultisampleState;
         auto r=static_cast<const VkPipelineRenderingCreateInfo*>(p.pNext);
         if(!z || z->depthWriteEnable || z->depthTestEnable || z->stencilTestEnable ||
-           !m || m->pNext || m->alphaToCoverageEnable || m->alphaToOneEnable || m->sampleShadingEnable ||
-           !nativeMsaa(m->rasterizationSamples,opt4) || r->pNext ||
+           !m || m->alphaToCoverageEnable || m->alphaToOneEnable || m->sampleShadingEnable ||
+           !nativeMsaa(m->rasterizationSamples,opt4) ||
+           ((r->pNext || m->pNext) && !effectsLayout(*r,*m)) ||
            r->depthAttachmentFormat!=VK_FORMAT_D24_UNORM_S8_UINT ||
            r->stencilAttachmentFormat!=r->depthAttachmentFormat ||
            p.pColorBlendState->logicOpEnable || !b.blendEnable || b.colorBlendOp!=VK_BLEND_OP_ADD ||
@@ -141,7 +162,7 @@ struct Particles {
     VkGraphicsPipelineCreateInfo model{};
     VkPipelineShaderStageCreateInfo stages[2]{};
     VkShaderModuleCreateInfo module{}, pixel{};
-    std::vector<U> code;
+    std::vector<U> code,fragmentCode;
     bool prepare(const VkGraphicsPipelineCreateInfo& p,bool opt4=requested4x()) {
         if(p.flags || p.renderPass || p.subpass || !p.layout || !p.pStages ||
            p.stageCount!=2 || !p.pInputAssemblyState ||
@@ -182,8 +203,16 @@ struct Particles {
                     effect=match(hash.data(),module,p,opt4);
                     if(!effect)return false;
                 }
+                if(effect) {
+                    if(particle_work::rewrite({m->pCode,m->codeSize/4},particle_work::mode(),fragmentCode)) {
+                        pixel=*m;
+                        pixel.pCode=fragmentCode.data();
+                        pixel.codeSize=fragmentCode.size()*4;
+                        stages[i].pNext=&pixel;
+                    }
+                    continue;
+                }
 #ifndef NVR_REPLAY
-                if(effect)continue;
                 pixel=*m;
                 if(veil) {
                     pixel.pCode=shaders::mist;

@@ -78,6 +78,7 @@ patch --batch --fuzz=0 -p1 < "$base/src/v30.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/v31.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/v32.patch"
 patch --batch --fuzz=0 -p1 < "$base/src/v33.patch"
+patch --batch --fuzz=0 -p1 < "$base/src/v34.patch"
 glslangValidator -V --target-env vulkan1.2 --vn nvrWindCode -o src/dxvk/nvr_wind_spv.h "$base/src/wind.comp"
 as --64 -o "$work/screen.o" "$base/src/screen.s"
 ld -T "$base/src/screen.ld" -o "$out/screen.bin" "$work/screen.o"
@@ -90,6 +91,7 @@ cp "$base"/../temporal/modes.hpp src/util/nvr_fsr.h
 cp "$base"/src/nier_msaa.h src/util/
 cp src/util/nier_msaa.h src/dxvk/
 cp "$base"/src/nier_{device,graph,sync,vertex}.h src/dxvk/
+cp "$base"/src/nier_effects.h src/dxvk/
 cp "$base"/shading/src/rewrite.hpp src/dxvk/nier_shade.h
 cp "$base"/shading/src/shaders.inc src/dxvk/
 cp "$base"/src/nier_{buffer_pool,geometry,probe,program,retire,spatial,stream,surface,transform_cache,views}.h src/d3d11/

@@ -169,7 +169,18 @@ struct Device {
   bool properties()const{return ok;}
 #include "msaa_device.inc"
 };
+#include "../util/util_bit.h"
+namespace bit=dxvk::bit;
+#include "camera_mask.inc"
+enum D3D11ShaderType : uint32_t { eCompute=5 };
 struct Immediate {
+  struct Srvs {uint32_t maxCount=0;std::array<Rc<View>,128> views;};
+  std::array<D3D11BindingMask,6> sent{};
+  void BindShaderResource(D3D11ShaderType stage,uint32_t slot,View* view) {
+    assert(!pending && !view && slot < m_state.srv[stage].maxCount);
+    sent[stage].setSrv(slot);
+  }
+#include "camera_dirty.inc"
   enum {D3D11_BIND_RENDER_TARGET=32,D3D11_BIND_SHADER_RESOURCE=8,D3D11_USAGE_DEFAULT=0};
   Device device;
   Device* m_device=&device;
@@ -177,6 +188,8 @@ struct Immediate {
   struct {
     struct {std::array<Rc<View>,8> rtvs;Rc<View> dsv;} om;
     struct {bool predicateObject=false;} pr;
+    std::array<Srvs,6> srv;
+    struct {std::array<D3D11BindingMask,6> bindingsDirty;} lazy;
   } m_state;
   std::function<void(DxvkContext*)> pending;
   template<class F> void EmitCs(F f){pending=f;}
@@ -226,7 +239,27 @@ static void immediate(){
     if(k==20)f.z->sampleCount=VK_SAMPLE_COUNT_8_BIT;
     if(k==21)d.device.ok=false;
     DxvkContext::nierTrackQueue=k!=22;
+    // Pending nulls in both words, a clean null, a dirty live view
+    // and a slot past maxCount. Only the two pending nulls can be flushed.
+    for(unsigned stage=0;stage<6;stage++){
+      auto& mask=d.m_state.lazy.bindingsDirty[stage];
+      auto& srv=d.m_state.srv[stage];
+      srv.maxCount=127;
+      srv.views[2]=new View(f.dst);
+      for(unsigned slot:{2u,63u,64u,127u})mask.setSrv(slot);
+      mask.setCbv(1);
+    }
     d.recordDistance4();
+    for(unsigned stage=0;stage<6;stage++){
+      const auto& mask=d.m_state.lazy.bindingsDirty[stage];
+      const auto& sent=d.sent[stage];
+      if(k>=18)assert(sent.empty());
+      else {
+        assert(sent.srvMask[0]==(1ull<<63) && sent.srvMask[1]==1);
+        assert(mask.srvMask[0]==4 && mask.srvMask[1]==(1ull<<63));
+      }
+      assert(mask.cbvMask==2 && d.m_state.srv[stage].views[2]);
+    }
     if(k>=18){assert(!d.pending && !d.m_r07);continue;}
     assert(d.pending && d.m_r07);
     if(k==1)d.cancelDistance4();

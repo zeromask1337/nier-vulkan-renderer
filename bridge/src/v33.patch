@@ -114,7 +114,7 @@
        ctx->windDraw(*key,role,shader);
      });
      return true;
-@@ -4814,2 +4866,37 @@
+@@ -4814,2 +4866,55 @@
    template<typename ContextType>
 +  void D3D11CommonContext<ContextType>::recordDistance4() {
 +    const auto& s = m_state;
@@ -139,6 +139,24 @@
 +      auto plan = std::make_shared<Distance4Ticket>();
 +      plan->color = std::move(white);
 +      plan->depth = z->image();
++      // Lazy SRV binding can leave last frame's resolved distance in a
++      // now-unused DXVK slot. Send only null bindings already requested
++      // by the game before preflight. Never unbind a live resource.
++      for (uint32_t i = 0; i <= uint32_t(D3D11ShaderType::eCompute); ++i) {
++        const auto stage = D3D11ShaderType(i);
++        const auto& srvs = s.srv[stage];
++        auto& dirty = m_state.lazy.bindingsDirty[stage];
++        D3D11BindingMask unbind;
++        for (uint32_t base = 0; base < srvs.maxCount; base += 64u) {
++          for (uint32_t bitIndex : bit::BitMask(dirty.srvMask[base / 64u])) {
++            const uint32_t slot = base + bitIndex;
++            if (slot < srvs.maxCount && !srvs.views[slot])
++              unbind.setSrv(slot);
++          }
++        }
++        if (!unbind.empty())
++          ApplyDirtyShaderResources(stage, unbind, dirty);
++      }
 +      EmitCs([plan](DxvkContext* ctx) {
 +        // Bounded wait. A timeout, synchronization, query, copy, discard or
 +        // incomplete pass leaves the original draws and color resolve intact.
@@ -152,7 +170,7 @@
 +
 +  template<typename ContextType>
    void D3D11CommonContext<ContextType>::BatchDrawIndexed(
-@@ -4884,6 +4971,10 @@
+@@ -4884,6 +4989,10 @@
      if (unlikely(HasDirtyGraphicsBindings()))
        ApplyDirtyGraphicsBindings();
      if constexpr (!IsDeferred)
@@ -163,14 +181,14 @@
        if (m_bounded && limitEffect(draw,draw.indexCount,true)) return;
      if constexpr (!IsDeferred)
        if (m_present && nierQuad(draw)) return;
-@@ -5104,0 +5196,6 @@
+@@ -5104,0 +5214,6 @@
 +    if constexpr (!IsDeferred) {
 +      if (unlikely(bool(m_r07)) && attachments.color[0].view &&
 +          attachments.color[0].view->image() == m_r07->color)
 +        cancelDistance4();
 +    }
 +
-@@ -5429,6 +5526,10 @@
+@@ -5429,6 +5544,10 @@
            D3D11ShaderType                   ShaderStage,
            UINT                              Slot,
            D3D11ShaderResourceView*          pResource) {

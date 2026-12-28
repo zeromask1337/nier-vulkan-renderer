@@ -1,0 +1,299 @@
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -1097,11 +1097,11 @@
+         region.dstOffset      = VkOffset3D { 0, 0, 0 };
+         region.extent         = cDstImage->mipLevelExtent(cDstSubres.mipLevel);
+ 
+-        if (cSceneCopy && cSceneCopy->redirect)ctx->fxFuture(cSrcImage,cDstImage);
+-        if (cSceneCopy && cSceneCopy->redirect)
+-          ctx->resolveImage(cSceneCopy->output, cSrcImage, region, format,
+-            getDefaultResolveMode(format), VK_RESOLVE_MODE_NONE);
+-        else if (cTwin && cTwin->next)
++        if (cSceneCopy && cSceneCopy->redirect) {
++          ctx->resolveImage(cSceneCopy->output, cSrcImage, region, format,
++            getDefaultResolveMode(format), VK_RESOLVE_MODE_NONE);
++          ctx->fxFuture(cSrcImage,cDstImage,cSceneCopy->output);
++        } else if (cTwin && cTwin->next)
+           ctx->nierTwin(cDstImage, cTwin->next, cSrcImage, region);
+         else
+           ctx->resolveImage(cDstImage, cSrcImage, region, format,
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -15,6 +15,7 @@
+ #include "dxvk_queue.h"
+ #include "dxvk_util.h"
+ #include "nier_sync.h"
++#include "nier_effects.h"
+ 
+ namespace dxvk {
+ 
+@@ -177,8 +178,8 @@
+         for (const auto& attachment:targets.color)
+           if (attachment.view) twinTouch(attachment.view->image());
+       }
+-      if (unlikely(m_fxMode && targets.color[0].view))
+-        chooseScene(targets);
++      if (unlikely(m_fxMode && (targets.color[0].view || m_fxSource)))
++        chooseScene(targets,feedbackLoop);
+       if (likely(m_state.om.renderTargets != targets)) {
+         m_state.om.renderTargets = std::move(targets);
+         m_flags.set(DxvkContextFlag::GpDirtyRenderTargets);
+@@ -821,6 +822,10 @@
+     template<typename Cmd>
+     void drawEffectFog(const Cmd& cmd, const Rc<DxvkShader>& original, Rc<DxvkShader> alias,
+         const Rc<DxvkImageView>& view, const Rc<DxvkSampler>& sampler, VkFormat format) {
++      // These large alpha-blended fog sprites are slower with mixed samples.
++      if constexpr (std::is_same_v<Cmd, VkDrawIndexedIndirectCommand>) {
++        if (m_fxMode==16u && m_fxExpect && cmd.indexCount==36) m_fxWork.reject();
++      }
+       const bool hit = alias && m_state.gp.shaders.fs == original &&
+         view && view == m_resources[12].imageView && view == m_resources[19].imageView &&
+         sampler && sampler == m_samplers[12] && !sampler->key().u.p.compareEnable &&
+@@ -1747,13 +1752,23 @@
+     Rc<DxvkImageView> m_fxSource, m_fxOutput, m_fxBuffer;
+     uint32_t m_fxMode=0;
+     uint64_t m_fxStarted=0,m_fxResolved=0,m_fxMatched=0,m_fxCompose=0;
+-    void chooseScene(DxvkRenderTargets& targets);
+-    Rc<DxvkImage> m_fxExpect, m_fxDest, m_fxLast;
+-    uint64_t m_fxEpoch=0, m_fxVersion=0, m_fxSkip=0, m_fxDirect=0;
+-  public:
+-    void fxFuture(const Rc<DxvkImage>& img,const Rc<DxvkImage>& dest) {
+-      m_fxExpect=img; m_fxDest=dest;
+-    }
++    nier_effects::Workload m_fxWork;
++    void chooseScene(DxvkRenderTargets& targets,VkImageAspectFlags feedback);
++    void restoreScene();
++    Rc<DxvkImage> m_fxExpect, m_fxDest, m_fxLast;
++    uint64_t m_fxEpoch=0, m_fxVersion=0, m_fxSkip=0, m_fxDirect=0;
++    uint64_t m_fxSceneStamp=0, m_fxScratchStamp=0, m_fxSeedStamp=0;
++  public:
++    void fxFuture(const Rc<DxvkImage>& img,const Rc<DxvkImage>& dest,const Rc<DxvkImage>& resolved) {
++      if(m_fxMode==16u){
++        if(m_fxSource)return;
++        m_fxSceneStamp=img->nierVersion();
++        m_fxScratchStamp=dest->nierVersion();
++        m_fxLast=resolved;
++        m_fxVersion=resolved->nierVersion();
++      }
++      m_fxExpect=img; m_fxDest=dest;
++    }
+   private:
+     bool m_reduceVolume = false;
+     uint64_t m_reducedVolumes = 0u;
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -79,7 +79,7 @@
+               m_wind=std::make_shared<WindState>();
+             if (m_reconstruct && m_device->features().nvFramebufferMixedSamples) {
+               auto hdr = env::getEnvVar("NIER_HDR");
+-              m_fxMode = hdr == "coverage" ? 1u : hdr == "direct" ? 9u : 0u;
++              m_fxMode = hdr == "coverage" ? 1u : hdr == "direct" ? 9u : hdr == "effects" ? 16u : 0u;
+             }
+             // The skin scissor is exact. Changing the render area of the
+             // packed HDR resolve changes rounding inside it on Maxwell.
+@@ -215,6 +215,7 @@
+     if (unlikely(m_nvrLayout && !(++m_nvrFrames % 300u)))
+       nvrLogSync();
+     if (unlikely(m_temporal)) temporalEnd();
++    if (m_fxMode==16u) m_fxWork.finish();
+     m_fxExpect=nullptr;
+     m_fxDest=nullptr;
+     m_fxLast=nullptr;
+@@ -1141,10 +1142,57 @@
+   }
+   
+   
+-  // Opt-in NVIDIA mixed sampling. Render the camera color chain with
+-  // fewer color samples, keep the game's original 8x coverage surface.
+-  void DxvkContext::chooseScene(DxvkRenderTargets& rt) {
+-    auto& view=rt.color[0].view;
++  // Resume the original path before an incompatible draw or resolve. A
++  // rejected first draw must not flatten the still-intact 8x samples.
++  void DxvkContext::restoreScene() {
++    // A restore can follow completed effects. Keep their measured density.
++    auto restore=m_fxSource;
++    auto src=m_fxOutput;
++    const bool bound=m_state.om.renderTargets.color[0].view==src;
++    const bool expand=nier_effects::copyBack(m_fxMode==16u,
++        m_fxSceneStamp==restore->image()->nierVersion(),m_fxSeedStamp==src->image()->nierVersion());
++    m_distance.read=false;
++    m_fxSource=nullptr;
++    m_fxOutput=nullptr;
++    m_fxExpect=nullptr;
++    m_fxDest=nullptr;
++    m_fxLast=nullptr;
++    if(expand){
++      VkOffset3D ends[2]={{0,0,0},{2560,1440,1}};
++      auto sampled=src->info();
++      sampled.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
++      sampled.usage=VK_IMAGE_USAGE_SAMPLED_BIT;
++      auto destination=restore->info();
++      destination.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
++      this->blitImageView(restore->image()->createView(destination),ends,
++                          src->image()->createView(sampled),ends,VK_FILTER_NEAREST);
++    }
++    if(bound){
++      m_state.om.renderTargets.color[0].view=restore;
++      m_flags.set(DxvkContextFlag::GpDirtyRenderTargets);
++    }
++  }
++
++  void DxvkContext::chooseScene(DxvkRenderTargets& rt,VkImageAspectFlags feedback) {
++    auto& view=rt.color[0].view;
++    if(m_fxMode==16u){
++      bool extra=false,alias=false;
++      for(unsigned j=1;j<MaxNumRenderTargets;++j)if(rt.color[j].view){
++        extra=true;
++        alias|=m_fxSource && rt.color[j].view->image()==m_fxSource->image();
++      }
++      const bool depth=rt.depth.view && rt.depth.view->image()==m_distance.depth &&
++          rt.depth.view->image()->info().sampleCount==VK_SAMPLE_COUNT_8_BIT;
++      if(m_fxSource){
++        const bool same=view && view->image()==m_fxSource->image();
++        if(alias || m_fxSceneStamp!=m_fxSource->image()->nierVersion() ||
++           (same && (feedback || extra || !depth || view!=m_fxSource))){
++          restoreScene();
++          return;
++        }
++      }else if(feedback || extra || !depth)return;
++    }
++    if(!view)return;
+     if(m_fxSource){
+       if(view==m_fxSource) {
+         if((m_fxMode&8u) && m_fxDest && m_fxExpect==view->image() && rt.depth.view &&
+@@ -1173,6 +1221,13 @@
+     if(info.sampleCount!=VK_SAMPLE_COUNT_8_BIT ||info.extent.width!=2560||info.extent.height!=1440||
+         info.numLayers!=1||info.mipLevels!=1||info.shared)return;
+     for(unsigned j=1;j<MaxNumRenderTargets;++j)if(rt.color[j].view)return;
++    if(m_fxMode==16u){
++      if(!m_fxWork.eligible() || !nier_effects::current(view->image(),m_fxExpect,m_fxDest,m_fxLast,
++          m_fxSceneStamp,m_fxScratchStamp,m_fxVersion,m_nierResolved))return;
++      info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++      info.stages |= VK_PIPELINE_STAGE_TRANSFER_BIT;
++      info.access |= VK_ACCESS_TRANSFER_WRITE_BIT;
++    }
+     if(!m_fxBuffer){
+       if (info.type!=VK_IMAGE_TYPE_2D || info.extent.depth!=1 || info.transient ||
+           info.tiling!=VK_IMAGE_TILING_OPTIMAL || !(info.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+@@ -1196,11 +1251,20 @@
+         return;
+       }
+     }
+-    m_fxSource=view;
+-    m_fxOutput=m_fxBuffer;
+-    view=m_fxOutput;
+-    VkClearValue opaque{};
+-    this->clearRenderTarget(view,VK_IMAGE_ASPECT_COLOR_BIT,opaque,0);
++    if(m_fxMode==16u){
++      // Motion blur can discard stationary pixels. Initialize every pixel
++      // before publishing the replacement and leave the game's SRV alone.
++      const VkImageSubresourceLayers layer={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
++      this->copyImage(m_fxBuffer->image(),layer,{},m_fxLast,layer,{},info.extent);
++      m_fxSeedStamp=m_fxBuffer->image()->nierVersion();
++      m_fxLast=nullptr;
++    }else{
++      VkClearValue opaque{};
++      this->clearRenderTarget(m_fxBuffer,VK_IMAGE_ASPECT_COLOR_BIT,opaque,0);
++    }
++    m_fxSource=view;
++    m_fxOutput=m_fxBuffer;
++    view=m_fxOutput;
+     ++m_fxStarted;
+   }
+ 
+@@ -2775,6 +2839,13 @@
+     }
+     if (this->commitGraphicsState<Indexed, false>()) {
+       if constexpr (Indexed) {
++        if (unlikely(m_fxMode==16u && m_fxExpect && m_state.gp.pipeline->isSceneMist())) {
++          const auto& target=m_state.om.renderTargets.color[0].view;
++          if (target && (m_fxSource ? target==m_fxOutput : target->image()==m_fxExpect)) {
++            for (uint32_t i=0;i<count;++i)
++              if (draws[i].indexCount==4 && draws[i].instanceCount) m_fxWork.observe();
++          }
++        }
+         if (unlikely(m_slice.active!=15 && m_slice.accepted && m_slice.plan &&
+             m_state.om.renderTargets.depth.view==m_slice.view && m_state.vp.viewportCount==1 &&
+             (!m_slice.color || m_state.om.renderTargets.color[0].view==m_slice.color))) {
+@@ -3066,6 +3137,12 @@
+     if (m_nierBlank && m_nierBlank->image()==dstImage.ptr()) m_nierBlank=nullptr;
+     auto formatInfo = lookupFormatInfo(format);
+ 
++    if (m_fxMode==16u && m_fxSource && srcImage==m_fxSource->image() &&
++        (m_fxSceneStamp!=srcImage->nierVersion() ||
++         !nier_effects::fullResolve(region,format,mode,stencilMode) ||
++         !nier_effects::whole(dstImage->info()) || dstImage->info().sampleCount!=VK_SAMPLE_COUNT_1_BIT ||
++         !(dstImage->info().usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
++      restoreScene();
+     if (m_fxSource && srcImage==m_fxSource->image()){
+       Rc<DxvkImage> color=m_fxOutput->image();
+       if(m_fxLast==dstImage && m_fxEpoch==color->nierVersion() && m_fxVersion==dstImage->nierVersion()){
+@@ -9207,26 +9284,10 @@
+     // samples than the rasterizer. If a shader actually needs a sample ID,
+     // a sample texture or a sample mask, resume the original 8x chain.
+     if (unlikely(m_fxSource && m_state.om.renderTargets.color[0].view == m_fxOutput &&
+-       (m_state.gp.state.ms.enableAlphaToCoverage() ||
+-        !m_state.gp.pipeline->supportsCoverage(m_state.gp.state)))) {
+-      VkOffset3D ends[2] = {{0,0,0}, {2560,1440,1}};
+-      m_distance.read = false;
+-      auto restore = m_fxSource;
+-      auto src = m_fxOutput;
+-      m_fxSource = nullptr;
+-      m_fxOutput = nullptr;
+-      m_fxExpect = nullptr;
+-      m_fxDest = nullptr;
+-      m_fxLast = nullptr;
+-      auto sampled=src->info();
+-      sampled.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+-      sampled.usage=VK_IMAGE_USAGE_SAMPLED_BIT;
+-      auto destination=restore->info();
+-      destination.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+-      this->blitImageView(restore->image()->createView(destination), ends,
+-                          src->image()->createView(sampled), ends, VK_FILTER_NEAREST);
+-      m_state.om.renderTargets.color[0].view = restore;
+-      m_flags.set(DxvkContextFlag::GpDirtyRenderTargets);
++       ((m_fxMode==16u && m_fxSceneStamp!=m_fxSource->image()->nierVersion()) ||
++        m_state.gp.state.ms.enableAlphaToCoverage() ||
++        !m_state.gp.pipeline->supportsCoverage(m_state.gp.state)))) {
++      restoreScene();
+       if (m_flags.test(DxvkContextFlag::GpDirtyPipeline) && !this->updateGraphicsPipeline())
+         return false;
+       if (!(m_nierFrame % 300u)) Logger::info("NVR coverage restored to 8 samples for a sample-dependent draw");
+--- a/src/dxvk/dxvk_graphics.h
++++ b/src/dxvk/dxvk_graphics.h
+@@ -511,6 +511,7 @@
+     ~DxvkGraphicsPipeline();
+ 
+     bool supportsCoverage(const DxvkGraphicsPipelineStateInfo& state) const;
++    bool isSceneMist() const { return m_sceneMist.load(std::memory_order_relaxed); }
+ 
+     /**
+      * \brief Shaders used by the pipeline
+@@ -618,6 +619,7 @@
+ 
+     DxvkGraphicsPipelineShaders m_shaders;
+     mutable std::atomic<int> m_coverage {0};
++    mutable std::atomic<bool> m_sceneMist {false};
+     DxvkPipelineBindings        m_layout;
+     DxvkGlobalPipelineBarrier   m_barrier;
+     DxvkGraphicsPipelineFlags   m_flags;
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "nier_device.h"
+ #include "nier_vertex.h"
++#include "nier_effects.h"
+ #include "../util/sha1/sha1_util.h"
+ 
+ namespace dxvk {
+@@ -1565,6 +1566,9 @@
+       stageInfo.addStage(VK_SHADER_STAGE_GEOMETRY_BIT, getShaderCode(*m_shaders.gs, key.shState.gsInfo), &key.scState.scInfo);
+     if (m_shaders.fs != nullptr) {
+       auto fsCode = getShaderCode(*m_shaders.fs, key.shState.fsInfo);
++      if (fsCode.size()==nier_effects::mistBytes &&
++          Sha1Hash::compute(fsCode.data(),fsCode.size()).toString()==nier_effects::mistKey)
++        m_sceneMist.store(true, std::memory_order_relaxed);
+       bool depthOnly = !key.foState.rtInfo.colorAttachmentCount
+                     && key.foState.rtInfo.depthAttachmentFormat == VK_FORMAT_D24_UNORM_S8_UINT
+                     && nier_msaa::admitted(key.foState.msInfo.rasterizationSamples, m_device->nierMsaa4())

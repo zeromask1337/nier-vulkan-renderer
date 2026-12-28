@@ -47,8 +47,12 @@ case "$NIER_DISTANCE" in
     *) echo "NIER_DISTANCE accepts color or depth" >&2; exit 2 ;;
 esac
 case "${NIER_HDR:-full}" in
-    full|coverage|direct) ;;
-    *) echo "NIER_HDR accepts full, coverage or direct" >&2; exit 2 ;;
+    full|coverage|direct|effects) ;;
+    *) echo "NIER_HDR accepts full, coverage, direct or effects" >&2; exit 2 ;;
+esac
+case "${NIER_PARTICLE_HALF:-off}" in
+    off|0|all|1|first|second|third) ;;
+    *) echo "NIER_PARTICLE_HALF accepts off, all, first, second or third" >&2; exit 2 ;;
 esac
 bridge="$base/bridge/run.sh"
 [[ -x $bridge ]] || { echo "Use a complete NVR installation." >&2; exit 1; }

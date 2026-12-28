@@ -2,6 +2,8 @@
 #include "post_common.hpp"
 #include "motion.hpp"
 #include "nier_surface.h"
+#include "nier_effects.h"
+#include "particle_work_cases.hpp"
 using namespace nvr;
 
 struct Pipeline {
@@ -85,7 +87,101 @@ static void projectors(Pipeline& a) {
     a.pair(vs,cascadeId,a.ia.topology);check(VK_SAMPLE_COUNT_1_BIT,ScreenPass::cascade);check(VK_SAMPLE_COUNT_4_BIT,none);
     unsetenv("NIER_MSAA");
 }
+// DevBench supplies the actual linked modules from the old mixed path.
+// Replaying both stages catches a silent fallback to the unclipped VS.
+static void mixedEffects(const fs::path& out){
+    VkSampleCountFlagBits color=VK_SAMPLE_COUNT_1_BIT;
+    VkAttachmentSampleCountInfoNV counts{};
+    counts.sType=VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV;
+    counts.colorAttachmentCount=1;
+    counts.pColorAttachmentSamples=&color;
+    counts.depthStencilAttachmentSamples=VK_SAMPLE_COUNT_8_BIT;
+    VkPipelineCoverageModulationStateCreateInfoNV mod{};
+    mod.sType=VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_MODULATION_STATE_CREATE_INFO_NV;
+    mod.coverageModulationMode=VK_COVERAGE_MODULATION_MODE_ALPHA_NV;
+    auto dir=std::getenv("NVR_TEST_SPIRV_REPLAY");
+    auto selected=std::getenv("NVR_TEST_SPIRV_REPLAY_SHA256");
+    Pipeline a(dir?dir:"");
+    a.ms.pNext=&mod;a.rendering.pNext=&counts;
+    auto layout=[&]{return Particles::effectsLayout(a.rendering,a.ms);};
+    setenv("NIER_HDR","effects",1);
+    assert(layout());
+    for(auto invalid:{"full","coverage","direct","effectsX",""}){
+        setenv("NIER_HDR",invalid,1);assert(!layout());
+    }
+    unsetenv("NIER_HDR");assert(!layout());setenv("NIER_HDR","effects",1);
+    auto reject=[&](auto& field,auto value){
+        auto old=field;field=value;assert(!layout());field=old;assert(layout());
+    };
+    reject(a.ms.pNext,nullptr);reject(a.rendering.pNext,nullptr);
+    reject(mod.pNext,&counts);reject(counts.pNext,&mod);
+    reject(counts.colorAttachmentCount,2);reject(counts.pColorAttachmentSamples,nullptr);
+    reject(counts.depthStencilAttachmentSamples,VK_SAMPLE_COUNT_4_BIT);
+    reject(color,VK_SAMPLE_COUNT_8_BIT);
+    reject(a.ms.rasterizationSamples,VK_SAMPLE_COUNT_4_BIT);
+    reject(mod.coverageModulationMode,VK_COVERAGE_MODULATION_MODE_NONE_NV);
+    reject(mod.coverageModulationTableEnable,VK_TRUE);
+    puts("PASS effects-only mixed attachment and modulation guards");
+    if(dir && selected){
+        for(auto id:{particle_work::sprite,particle_work::fog}){
+            if(std::string_view(selected).find(id)==std::string_view::npos)continue;
+            particle_cases::replay(load(fs::path(dir)/(std::string(id)+".spv")),id,out);
+            std::printf("PASS SPIR-V replay %s\n",id.data());
+        }
+        if(std::string_view(selected).find(Particles::mist)!=std::string_view::npos){
+            auto shader=load(fs::path(dir)/(std::string(Particles::mist)+".spv"));
+            const auto bytes=shader.size()*sizeof(uint32_t);
+            assert(digest(shader.data(),bytes).data()==Particles::mist);
+            unsigned char key[SHA_DIGEST_LENGTH]{};
+            assert(SHA1(reinterpret_cast<const unsigned char*>(shader.data()),bytes,key));
+            char hex[2*SHA_DIGEST_LENGTH+1]{};
+            for(unsigned i=0;i<SHA_DIGEST_LENGTH;++i)std::snprintf(hex+i*2,3,"%02x",key[i]);
+            assert(dxvk::nier_effects::mistBytes==bytes && dxvk::nier_effects::mistKey==hex);
+            assert(digest(shaders::mist,sizeof(shaders::mist)).data()==std::string_view(
+                "7909123f1c58399226ea8949ad410ee69db4f4e7c65ed913138fb38e8fb2d8ba"));
+            std::printf("PASS SPIR-V replay %s\n",Particles::mist.data());
+        }
+        for(auto effect:{&Particles::effects[0],&Particles::extended[1],&Particles::effects[2]}){
+            std::string hashes(selected);
+            if(hashes.find(effect->vs)==std::string::npos || hashes.find(effect->fs)==std::string::npos)continue;
+            a.pair(effect->vs,effect->fs,effect->topology);
+            setenv("NIER_PARTICLES_EXT","2",1);
+            Particles sprite;
+            assert(sprite.prepare(a.p));
+            assert(sprite.model.pStages[1].pNext==&a.m[1]);
+            assert(sprite.model.pMultisampleState==&a.ms && sprite.model.pNext==&a.rendering);
+            for(auto name:{"alpha","grid","both","invalid"}){
+                setenv("NIER_PARTICLE_WORK",name,1);
+                Particles opt;
+                assert(opt.prepare(a.p) && opt.code==sprite.code);
+                Code expected;
+                if(particle_work::rewrite(a.data[1],particle_work::mode(),expected)){
+                    assert(opt.model.pStages[1].pNext==&opt.pixel && opt.fragmentCode==expected);
+                    assert(opt.pixel.pCode==opt.fragmentCode.data() && opt.pixel.codeSize==expected.size()*4);
+                }else assert(opt.model.pStages[1].pNext==&a.m[1]);
+            }
+            unsetenv("NIER_PARTICLE_WORK");
+            a.rendering.pNext=nullptr;a.ms.pNext=nullptr;
+            Particles original;
+            assert(original.prepare(a.p) && original.code==sprite.code);
+            a.rendering.pNext=&counts;a.ms.pNext=&mod;
+            save(out/("mixed-"+std::string(effect->vs)+".spv"),sprite.code);
+            setenv("NIER_PARTICLES_EXT","0",1);assert(!a.passes());
+            setenv("NIER_PARTICLES_EXT","2",1);
+            a.z.depthWriteEnable=true;assert(!a.passes());a.z.depthWriteEnable=false;
+            a.blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE;assert(!a.passes());
+            a.blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            a.data[0][2]^=1;assert(!a.passes());a.data[0][2]^=1;
+            a.data[1][2]^=1;assert(!a.passes());a.data[1][2]^=1;
+            std::printf("PASS SPIR-V replay %s\n",effect->vs.data());
+            if(effect->fs!=particle_work::sprite && effect->fs!=particle_work::fog)
+                std::printf("PASS SPIR-V replay %s\n",effect->fs.data());
+        }
+    }
+    unsetenv("NIER_HDR");
+}
 int main(int argc,char** argv){
+    particle_cases::options();
     unsetenv("NIER_PARTICLES_EXT");unsetenv("NIER_MSAA");unsetenv("NIER_FSR");
     assert(!requested4x() && Particles::extension()==2);
     for(auto option:{"0","01","3",""}){
@@ -95,6 +191,7 @@ int main(int argc,char** argv){
     setenv("NIER_PARTICLES_EXT","1",1);assert(Particles::extension()==1);
     setenv("NIER_PARTICLES_EXT","2",1);assert(Particles::extension()==2);
     puts("PASS particle extension default, opt-outs and invalid options");
+    if(argc==3)mixedEffects(argv[2]);
     if(argc!=3 || !*argv[1])return 0;
     fs::path out=argv[2];
     Pipeline a(argv[1]);

@@ -11,6 +11,7 @@
 #include "renderer.hpp"
 #include "motion.hpp"
 #include "ao_v3.hpp"
+#include "particle_half.hpp"
 #include "coverage.hpp"
 #include "distortion.hpp"
 #include "bloom.hpp"
@@ -58,6 +59,15 @@ bool selected() {
     X(CmdCopyBuffer2) X(CmdCopyBuffer2KHR) X(CmdCopyBuffer) X(CmdFillBuffer) \
     X(CmdUpdateBuffer) X(CmdCopyImageToBuffer2) X(CmdCopyImageToBuffer2KHR) X(CmdCopyImageToBuffer) \
     X(CmdCopyQueryPoolResults) X(QueueSubmit2) X(QueueSubmit2KHR)
+#define HALF_INTERCEPT(X) X(CmdSetCullMode) X(CmdSetDepthTestEnable) X(CmdSetDepthWriteEnable) \
+    X(CmdSetDepthCompareOp) X(CmdSetDepthBiasEnable) \
+    X(CmdSetStencilTestEnable) X(CmdSetDepthBoundsTestEnable) X(CmdBeginQuery) X(CmdEndQuery) \
+    X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(CmdClearAttachments) \
+    X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) X(CmdDrawIndirectCount) X(CmdDrawIndexedIndirectCount) \
+    X(CmdDrawIndirectCountKHR) X(CmdDrawIndexedIndirectCountKHR) X(CmdBeginConditionalRenderingEXT) \
+    X(CmdEndConditionalRenderingEXT) X(CmdBeginTransformFeedbackEXT) X(CmdEndTransformFeedbackEXT) \
+    X(CmdPipelineBarrier2) X(CmdPipelineBarrier2KHR) X(CmdPipelineBarrier) X(FreeCommandBuffers) \
+    X(AllocateCommandBuffers) X(DestroyCommandPool)
 struct Instance {
     VkInstance instance{};
     PFN_vkGetInstanceProcAddr next{};
@@ -66,12 +76,13 @@ struct Instance {
 struct Device {
     PFN_vkGetDeviceProcAddr next{};
 #define DECLARE(name) PFN_vk##name name{};
-    INTERCEPT(DECLARE)
+    INTERCEPT(DECLARE) HALF_INTERCEPT(DECLARE)
     STRIP_INTERCEPT(DECLARE) MEMORY_INTERCEPT(DECLARE) AO_INTERCEPT(DECLARE)
 #undef DECLARE
     std::unique_ptr<Renderer> backend;
     std::unique_ptr<Motion> motion;
     std::unique_ptr<AoV3> ao;
+    std::unique_ptr<particle_half::Pass> half;
     Bloom bloom;
     std::atomic_uint64_t frames{},coverageBuilt{},coverageFallback{};
     std::atomic_uint64_t distortionBuilt{},distortionFallback{};
@@ -81,6 +92,7 @@ struct Device {
     ~Device() { if(timings) fclose(timings); }
 #endif
     void report() const {
+        if(half)half->report(frames.load());
         if(ao)ao->report();
         if(bloom.enabled)fprintf(stderr,"NVR bloomOpt programs=%" PRIu64 "\n",bloom.programs.load());
         fprintf(stderr,"NVR coverage programs=%" PRIu64 " fallback=%" PRIu64 "\n",
@@ -170,6 +182,126 @@ template<class T> Device* lookup(T handle) {
     return value;
 }
 
+VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice d,const VkCommandBufferAllocateInfo* i,VkCommandBuffer* out){
+    auto* v=lookup(d);
+    auto r=v->AllocateCommandBuffers(d,i,out);
+    if(!r && v->half)v->half->allocate(*i,out);
+    return r;
+}
+void VKAPI_CALL FreeCommandBuffers(VkDevice d,VkCommandPool p,uint32_t n,const VkCommandBuffer* list){
+    auto* v=lookup(d);
+    if(n && v->half)v->half->retire(p,n,list);
+    v->FreeCommandBuffers(d,p,n,list);
+}
+void VKAPI_CALL DestroyCommandPool(VkDevice d,VkCommandPool p,const VkAllocationCallbacks* a){
+    auto* v=lookup(d);
+    if(v->half && p)v->half->retire(p,0,nullptr);
+    v->DestroyCommandPool(d,p,a);
+}
+#define HALF_SET(name,type,member) \
+void VKAPI_CALL name(VkCommandBuffer cmd,type value){ \
+    auto* v=lookup(cmd); \
+    if(v->half && v->half->setState(cmd,&particle_half::State::member,value))return; \
+    v->name(cmd,value); \
+}
+HALF_SET(CmdSetCullMode,VkCullModeFlags,cull)
+HALF_SET(CmdSetDepthTestEnable,VkBool32,depth)
+HALF_SET(CmdSetDepthCompareOp,VkCompareOp,op)
+HALF_SET(CmdSetDepthBiasEnable,VkBool32,bias)
+HALF_SET(CmdSetDepthWriteEnable,VkBool32,write)
+HALF_SET(CmdSetStencilTestEnable,VkBool32,stencil)
+HALF_SET(CmdSetDepthBoundsTestEnable,VkBool32,bounds)
+#undef HALF_SET
+void VKAPI_CALL CmdBeginQuery(VkCommandBuffer cmd,VkQueryPool a0,uint32_t a1,VkQueryControlFlags a2){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){++s.queries;});
+    v->CmdBeginQuery(cmd,a0,a1,a2);
+}
+void VKAPI_CALL CmdEndQuery(VkCommandBuffer cmd,VkQueryPool a0,uint32_t a1){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){if(s.queries)--s.queries;});
+    v->CmdEndQuery(cmd,a0,a1);
+}
+void VKAPI_CALL CmdBeginQueryIndexedEXT(VkCommandBuffer cmd,VkQueryPool a0,uint32_t a1,VkQueryControlFlags a2,uint32_t a3){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){++s.queries;});
+    v->CmdBeginQueryIndexedEXT(cmd,a0,a1,a2,a3);
+}
+void VKAPI_CALL CmdEndQueryIndexedEXT(VkCommandBuffer cmd,VkQueryPool a0,uint32_t a1,uint32_t a2){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){if(s.queries)--s.queries;});
+    v->CmdEndQueryIndexedEXT(cmd,a0,a1,a2);
+}
+void VKAPI_CALL CmdBeginConditionalRenderingEXT(VkCommandBuffer cmd,const VkConditionalRenderingBeginInfoEXT* a0){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){++s.queries;});
+    v->CmdBeginConditionalRenderingEXT(cmd,a0);
+}
+void VKAPI_CALL CmdEndConditionalRenderingEXT(VkCommandBuffer cmd){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){if(s.queries)--s.queries;});
+    v->CmdEndConditionalRenderingEXT(cmd);
+}
+void VKAPI_CALL CmdBeginTransformFeedbackEXT(VkCommandBuffer cmd,uint32_t a0,uint32_t a1,const VkBuffer* a2,const VkDeviceSize* a3){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){++s.queries;});
+    v->CmdBeginTransformFeedbackEXT(cmd,a0,a1,a2,a3);
+}
+void VKAPI_CALL CmdEndTransformFeedbackEXT(VkCommandBuffer cmd,uint32_t a0,uint32_t a1,const VkBuffer* a2,const VkDeviceSize* a3){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){if(s.queries)--s.queries;});
+    v->CmdEndTransformFeedbackEXT(cmd,a0,a1,a2,a3);
+}
+void VKAPI_CALL CmdClearAttachments(VkCommandBuffer cmd,uint32_t a0,const VkClearAttachment* a1,uint32_t a2,const VkClearRect* a3){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdClearAttachments(cmd,a0,a1,a2,a3);
+}
+void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cmd,VkPipelineStageFlags a0,VkPipelineStageFlags a1,VkDependencyFlags a2,uint32_t a3,const VkMemoryBarrier* a4,uint32_t a5,const VkBufferMemoryBarrier* a6,uint32_t a7,const VkImageMemoryBarrier* a8){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdPipelineBarrier(cmd,a0,a1,a2,a3,a4,a5,a6,a7,a8);
+}
+void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cmd,const VkDependencyInfo* a0){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdPipelineBarrier2(cmd,a0);
+}
+void VKAPI_CALL CmdPipelineBarrier2KHR(VkCommandBuffer cmd,const VkDependencyInfo* a0){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdPipelineBarrier2KHR(cmd,a0);
+}
+void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer cmd,VkBuffer a0,VkDeviceSize a1,uint32_t a2,uint32_t a3){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdDrawIndirect(cmd,a0,a1,a2,a3);
+}
+void VKAPI_CALL CmdDrawIndirectCount(VkCommandBuffer cmd,VkBuffer a0,VkDeviceSize a1,VkBuffer a2,VkDeviceSize a3,uint32_t a4,uint32_t a5){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdDrawIndirectCount(cmd,a0,a1,a2,a3,a4,a5);
+}
+void VKAPI_CALL CmdDrawIndirectCountKHR(VkCommandBuffer cmd,VkBuffer a0,VkDeviceSize a1,VkBuffer a2,VkDeviceSize a3,uint32_t a4,uint32_t a5){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdDrawIndirectCountKHR(cmd,a0,a1,a2,a3,a4,a5);
+}
+void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer cmd,VkBuffer a0,VkDeviceSize a1,uint32_t a2,uint32_t a3){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdDrawIndexedIndirect(cmd,a0,a1,a2,a3);
+}
+void VKAPI_CALL CmdDrawIndexedIndirectCount(VkCommandBuffer cmd,VkBuffer a0,VkDeviceSize a1,VkBuffer a2,VkDeviceSize a3,uint32_t a4,uint32_t a5){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdDrawIndexedIndirectCount(cmd,a0,a1,a2,a3,a4,a5);
+}
+void VKAPI_CALL CmdDrawIndexedIndirectCountKHR(VkCommandBuffer cmd,VkBuffer a0,VkDeviceSize a1,VkBuffer a2,VkDeviceSize a3,uint32_t a4,uint32_t a5){
+    auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
+    v->CmdDrawIndexedIndirectCountKHR(cmd,a0,a1,a2,a3,a4,a5);
+}
 VkResult VKAPI_CALL CreateBuffer(VkDevice d,const VkBufferCreateInfo* i,const VkAllocationCallbacks* a,VkBuffer* out){
     auto v=lookup(d);auto r=v->CreateBuffer(d,i,a,out);
     if(!r && v->ao)v->ao->update([&]{v->ao->sizes[*out]=i->size;});
@@ -188,12 +320,14 @@ VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice d,const VkDescriptorSetLa
 }
 VkResult VKAPI_CALL CreatePipelineLayout(VkDevice d,const VkPipelineLayoutCreateInfo* p,const VkAllocationCallbacks* a,VkPipelineLayout* out){
     auto v=lookup(d);auto rc=v->CreatePipelineLayout(d,p,a,out);
+    if(!rc && v->half)v->half->layout(*out,*p);
     if(!rc)v->bloom.remember(*out,*p);
     if(!rc && v->ao)v->ao->update([&]{v->ao->layout(*out,*p);});
     return rc;
 }
 void VKAPI_CALL DestroyPipelineLayout(VkDevice d,VkPipelineLayout l,const VkAllocationCallbacks* a){
     auto v=lookup(d);
+    if(v->half)v->half->forgetLayout(l);
     if(v->ao)v->ao->update([&]{
         auto& m=v->ao->layouts;auto i=m.find(l);
         if(i!=m.end()){
@@ -212,6 +346,7 @@ void VKAPI_CALL DestroyDescriptorSetLayout(VkDevice d,VkDescriptorSetLayout l,co
 }
 VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice d,const VkDescriptorSetAllocateInfo* p,VkDescriptorSet* out){
     auto v=lookup(d);auto rc=v->AllocateDescriptorSets(d,p,out);
+    if(!rc && v->half)v->half->inputs.allocate(p->descriptorPool,p->descriptorSetCount,out);
     if(!rc && v->ao)for(unsigned i=0;i<p->descriptorSetCount;i++){
         if(!v->ao->setLayouts.has(p->pSetLayouts[i]) || !v->motion->trackingPost())continue;
         v->ao->update([&]{v->ao->forgetSet(out[i]);});
@@ -222,12 +357,14 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice d,const VkDescriptorSetAlloc
 void VKAPI_CALL CmdSetScissor(VkCommandBuffer cmd,unsigned first,unsigned n,const VkRect2D* r){
     auto v=lookup(cmd);
     if(v->ao)v->ao->scissor(cmd,first?0:n,r);
+    if(v->half)v->half->change(cmd,[](auto& b){b.sc={};});
     v->CmdSetScissor(cmd,first,n,r);
 }
 #define SCISSOR(suffix) \
 void VKAPI_CALL CmdSetScissorWithCount##suffix(VkCommandBuffer cmd,unsigned n,const VkRect2D* r){ \
     auto v=lookup(cmd); \
     if(v->ao)v->ao->scissor(cmd,n,r); \
+    if(v->half && v->half->setState(cmd,&particle_half::State::sc,n==1 && r?*r:VkRect2D{}))return; \
     v->CmdSetScissorWithCount##suffix(cmd,n,r); \
 }
 SCISSOR()
@@ -287,6 +424,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
         }
 #endif
         v->backend->prepare(out[i],target,info[i]);
+        if(v->half)v->half->prepare(out[i],info[i]);
         if(v->motion){
             auto pass=v->motion->identify(info[i]);
             v->motion->prepare(out[i],pass,info[i]);
@@ -297,6 +435,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d,VkPipelineCache cache,uin
 }
 void VKAPI_CALL DestroyPipeline(VkDevice d,VkPipeline h,const VkAllocationCallbacks* alloc) {
     auto* v=lookup(d);
+    if(v->half)v->half->forget(h);
     if(v->ao)v->ao->update([&]{
         auto& m=v->ao->programs;auto i=m.find(h);
         if(i!=m.end()){
@@ -317,7 +456,9 @@ VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd,const VkCommandBuffer
         v->ao->record(cmd,[](auto&){});
         v->ao->update([&]{v->ao->begin(cmd);});
     }
-    return v->BeginCommandBuffer(cmd,info);
+    auto result=v->BeginCommandBuffer(cmd,info);
+    if(!result && v->half)v->half->begin(cmd,info);
+    return result;
 }
 VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cmd,VkCommandBufferResetFlags flags){
     auto* v=lookup(cmd);
@@ -331,6 +472,7 @@ VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cmd,VkCommandBufferResetF
 }
 void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer cmd,uint32_t n,const VkCommandBuffer* secondary){
     auto* v=lookup(cmd);
+    if(v->half)v->half->change(cmd,[](auto& s){s.disabled=true;});
     if(v->motion)v->motion->reset(cmd);
     if(v->ao)v->ao->record(cmd,[](auto& c){c.graphics={};});
     v->CmdExecuteCommands(cmd,n,secondary);
@@ -340,11 +482,13 @@ void VKAPI_CALL CmdBeginRendering##suffix(VkCommandBuffer cmd,const VkRenderingI
     auto* v=lookup(cmd); \
     if(v->ao)v->ao->start(cmd,*info); \
     v->CmdBeginRendering##suffix(cmd,info); \
+    if(v->half)v->half->start(cmd,*info); \
     if(v->motion) v->motion->rendering(cmd,*info); \
     if(v->backend) v->backend->begin(cmd,*info); \
 } \
 void VKAPI_CALL CmdEndRendering##suffix(VkCommandBuffer cmd) { \
     auto* v=lookup(cmd); \
+    if(v->half)v->half->finish(cmd); \
     if(v->motion) v->motion->reset(cmd); \
     if(v->backend) v->backend->end(cmd); \
     v->CmdEndRendering##suffix(cmd); \
@@ -355,19 +499,25 @@ RENDERING(KHR)
 #undef RENDERING
 void VKAPI_CALL CmdBindPipeline(VkCommandBuffer cmd,VkPipelineBindPoint point,VkPipeline p) {
     auto* v=lookup(cmd);
+    if(v->half && point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->half->rebind(cmd,p))return;
     if(point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->motion) v->motion->bind(cmd,p);
-    if(v->backend) v->backend->bind(cmd,point,p);
+    if(v->backend) {
+        auto bound=v->backend->bind(cmd,point,p);
+        if(v->half && point==VK_PIPELINE_BIND_POINT_GRAPHICS)v->half->bind(cmd,p,bound);
+    }
     else v->CmdBindPipeline(cmd,point,p);
 }
 void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cmd,uint32_t count,uint32_t instances,
                               uint32_t first,int32_t offset,uint32_t base) {
     auto* v=lookup(cmd);
+    if(v->half && v->half->draw(cmd,{count,instances,first,offset,base}))return;
     if(v->backend) v->backend->draw(cmd,{count,instances,first,offset,base});
     else v->CmdDrawIndexed(cmd,count,instances,first,offset,base);
 }
 VkResult VKAPI_CALL CreateImage(VkDevice d,const VkImageCreateInfo* info,const VkAllocationCallbacks* a,VkImage* out){
     auto* v=lookup(d);
     auto result=v->CreateImage(d,info,a,out);
+    if(!result && v->half)v->half->inputs.image(*out,*info);
     if(!result && v->ao)v->ao->update([&]{v->ao->image(*out,*info);});
     if(!result && v->motion)v->motion->update([&]{
         if(v->motion->fastMode()){
@@ -384,11 +534,13 @@ void VKAPI_CALL DestroyImage(VkDevice d,VkImage h,const VkAllocationCallbacks* a
         v->motion->inputs.freeImage(h);
     });
     if(v->ao)v->ao->update([&]{v->ao->images.erase(h);});
+    if(v->half)v->half->inputs.forgetImage(h);
     v->DestroyImage(d,h,a);
 }
 VkResult VKAPI_CALL CreateImageView(VkDevice d,const VkImageViewCreateInfo* info,const VkAllocationCallbacks* a,VkImageView* out){
     auto* v=lookup(d);
     auto result=v->CreateImageView(d,info,a,out);
+    if(!result && v->half)v->half->inputs.view(*out,*info);
     if(!result && v->ao)v->ao->update([&]{v->ao->view(*out,*info);});
     if(!result && v->motion)v->motion->update([&]{
         v->motion->inputs.view(*out,*info);
@@ -401,6 +553,7 @@ void VKAPI_CALL DestroyImageView(VkDevice d,VkImageView h,const VkAllocationCall
         v->motion->inputs.freeView(h);
     });
     if(v->ao)v->ao->update([&]{++v->ao->epoch;v->ao->views.erase(h);});
+    if(v->half)v->half->inputs.forgetView(h);
     v->DestroyImageView(d,h,a);
 }
 VkResult VKAPI_CALL CreateSampler(VkDevice d,const VkSamplerCreateInfo* info,const VkAllocationCallbacks* a,VkSampler* out){
@@ -424,16 +577,19 @@ VkResult VKAPI_CALL CreateDescriptorPool(VkDevice d,const VkDescriptorPoolCreate
 void VKAPI_CALL DestroyDescriptorPool(VkDevice d,VkDescriptorPool p,const VkAllocationCallbacks* a){
     auto* v=lookup(d);
     if(v->motion)v->motion->clearPool(p,true);
+    if(v->half)v->half->inputs.clearPool(p);
     v->DestroyDescriptorPool(d,p,a);
 }
 VkResult VKAPI_CALL ResetDescriptorPool(VkDevice d,VkDescriptorPool p,VkDescriptorPoolResetFlags flags){
     auto* v=lookup(d);
     if(v->motion)v->motion->clearPool(p,false);
+    if(v->half)v->half->inputs.clearPool(p);
     return v->ResetDescriptorPool(d,p,flags);
 }
 VkResult VKAPI_CALL FreeDescriptorSets(VkDevice d,VkDescriptorPool p,uint32_t n,const VkDescriptorSet* sets){
     auto* v=lookup(d);
     if(v->motion)v->motion->invalidateSets(n,sets);
+    if(v->half)v->half->inputs.freeSets(n,sets);
     if(v->ao)v->ao->update([&]{for(unsigned i=0;i<n;++i)v->ao->forgetSet(sets[i]);});
     return v->FreeDescriptorSets(d,p,n,sets);
 }
@@ -441,15 +597,18 @@ VkResult VKAPI_CALL FreeDescriptorSets(VkDevice d,VkDescriptorPool p,uint32_t n,
 VkResult VKAPI_CALL CreateDescriptorUpdateTemplate##suffix(VkDevice d,const VkDescriptorUpdateTemplateCreateInfo* i, \
         const VkAllocationCallbacks* a,VkDescriptorUpdateTemplate* out){ \
     auto v=lookup(d);auto r=v->CreateDescriptorUpdateTemplate##suffix(d,i,a,out); \
+    if(!r && v->half)v->half->inputs.save(*out,*i); \
     if(!r && v->ao)v->ao->update([&]{v->ao->save(*out,*i);}); \
     return r;} \
 void VKAPI_CALL DestroyDescriptorUpdateTemplate##suffix(VkDevice d,VkDescriptorUpdateTemplate t,const VkAllocationCallbacks* a){ \
     auto v=lookup(d); \
     if(v->ao && v->ao->templates.has(t))v->ao->update([&]{v->ao->forget(t);}); \
+    if(v->half)v->half->inputs.forget(t); \
     v->DestroyDescriptorUpdateTemplate##suffix(d,t,a);} \
 void VKAPI_CALL UpdateDescriptorSetWithTemplate##suffix(VkDevice d,VkDescriptorSet set, \
         VkDescriptorUpdateTemplate t,const void* data){ \
     auto* v=lookup(d); \
+    if(v->half)v->half->inputs.decode(set,t,data); \
     if(v->ao && v->ao->templates.has(t))v->ao->update([&]{ \
         if(!v->ao->decode(set,t,data,[&](const auto& w){ \
             v->ao->write(1,&w,0,nullptr); \
@@ -465,6 +624,7 @@ TEMPLATE_UPDATE(KHR)
 void VKAPI_CALL UpdateDescriptorSets(VkDevice d,uint32_t n,const VkWriteDescriptorSet* w,uint32_t m,const VkCopyDescriptorSet* c){
     auto* v=lookup(d);
     if(v->motion)v->motion->write(n,w,m,c);
+    if(v->half)v->half->inputs.write(n,w,m,c);
     if(v->ao && (m || (n && n<=5 && v->motion->trackingPost())))v->ao->update([&]{
         v->ao->write(n,w,m,c);
     });
@@ -474,6 +634,7 @@ void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer cmd,VkPipelineBindPoint po
     uint32_t first,uint32_t n,const VkDescriptorSet* sets,uint32_t m,const uint32_t* offsets){
     auto* v=lookup(cmd);
     if(point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->motion)v->motion->sets(cmd,layout,first,n,sets);
+    if(point==VK_PIPELINE_BIND_POINT_GRAPHICS && v->half)v->half->descriptors(cmd,layout,first,n,sets,m);
     if(v->ao && v->ao->hotLayouts.has(layout))v->ao->record(cmd,[&](auto& c){
         if(point==AoV3::gfx)c.graphics.bind(layout,first,n,sets,m);
     });
@@ -489,18 +650,21 @@ void VKAPI_CALL CmdSetViewport(VkCommandBuffer cmd,uint32_t first,uint32_t n,con
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,first?0:n,vp);
     if(v->ao)v->ao->viewport(cmd,first?0:n,vp);
+    if(v->half)v->half->change(cmd,[](auto& b){b.vp={};});
     v->CmdSetViewport(cmd,first,n,vp);
 }
 void VKAPI_CALL CmdSetViewportWithCountEXT(VkCommandBuffer cmd,uint32_t n,const VkViewport* vp){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,n,vp);
     if(v->ao)v->ao->viewport(cmd,n,vp);
+    if(v->half && v->half->setState(cmd,&particle_half::State::vp,n==1 && vp?*vp:VkViewport{}))return;
     v->CmdSetViewportWithCountEXT(cmd,n,vp);
 }
 void VKAPI_CALL CmdSetViewportWithCount(VkCommandBuffer cmd,unsigned n,const VkViewport* vp){
     auto* v=lookup(cmd);
     if(v->motion)v->motion->viewport(cmd,n,vp);
     if(v->ao)v->ao->viewport(cmd,n,vp);
+    if(v->half && v->half->setState(cmd,&particle_half::State::vp,n==1 && vp?*vp:VkViewport{}))return;
     v->CmdSetViewportWithCount(cmd,n,vp);
 }
 // All hooks forward exactly once and use only already mapped staging data.
@@ -634,6 +798,7 @@ void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer cmd,VkQueryPool pool,uin
 }
 void VKAPI_CALL CmdDraw(VkCommandBuffer cmd,uint32_t count,uint32_t instances,uint32_t first,uint32_t base){
     auto* v=lookup(cmd);
+    if(v->half)v->half->interrupt(cmd);
     Batch b{};
     if(v->motion)b=v->motion->select(cmd,count==4 && instances==1 && !first && !base);
     if(v->ao && count==4 && instances==1 && !first && !base &&
@@ -663,6 +828,8 @@ VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue,const VkPresentInfoKHR* info) 
     if(v->backend) {
         auto frame=++v->frames;
         if(frame==240 || frame%3600==0) v->report();
+        else if(v->half && frame%120==0 && (v->half->created || v->half->reasons || v->half->failures))
+            v->half->report(frame);
         if(v->motion && v->motion->compactFog && !(frame%3600)) {
             fprintf(stderr,"NVR compact fog passes=%llu composites=%llu.\n",
                     (unsigned long long)v->motion->compactPasses.load(),
@@ -719,6 +886,7 @@ void VKAPI_CALL DestroyDevice(VkDevice d,const VkAllocationCallbacks* alloc) {
     }
     if(v->backend) v->report();
     v->ao.reset();
+    v->half.reset();
     v->motion.reset();
     v->backend.reset();
     v->DestroyDevice(d,alloc);
@@ -805,7 +973,8 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
 #define GET(name) v->name=(PFN_vk##name)gdpa(*out,"vk" #name);
         INTERCEPT(GET)
         STRIP_INTERCEPT(GET) MEMORY_INTERCEPT(GET)
-        if(post::aoMode("NIER_AO_V3")){ AO_INTERCEPT(GET) }
+        if(particle_half::requested()){ HALF_INTERCEPT(GET) }
+        if(post::aoMode("NIER_AO_V3") || particle_half::requested()){ AO_INTERCEPT(GET) }
         else if(v->bloom.enabled){ BLOOM_INTERCEPT(GET) }
 #undef GET
         bool quad=false;
@@ -816,6 +985,10 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
                 v->CmdBindPipeline,v->CmdDrawIndexed};
             if(api.create && api.destroy && api.module && api.release && api.bind && api.draw) {
                 v->backend=std::make_unique<Renderer>(*out,api);
+                if(particle_half::requested() && !dxvk::nvr_fsr::mode && !requested4x()){
+                    auto half=std::make_unique<particle_half::Pass>();
+                    if(half->init(*out,api,gdpa,gpu,parent.instance,parent.next))v->half=std::move(half);
+                }
                 if(v->CmdDraw && v->CmdBindDescriptorSets && v->CmdPushConstants &&
                    v->CreateSampler && v->DestroySampler && v->UpdateDescriptorSets)
                     v->motion=std::make_unique<Motion>(*out,api);
@@ -859,6 +1032,7 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice d,const char* name) {
     if(!fn) return nullptr;
     MATCH(DestroyDevice)
     if(v->backend) { INTERCEPT(MATCH) if(v->bloom.enabled){ BLOOM_INTERCEPT(MATCH) } }
+    if(v->half){HALF_INTERCEPT(MATCH) AO_INTERCEPT(MATCH)}
     if(v->ao){
         AO_INTERCEPT(MATCH) MEMORY_INTERCEPT(MATCH)
     }
@@ -881,6 +1055,7 @@ PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i,const char* name)
         // Instance lookup can precede device creation. Use the requested
         // mask here, then gate by the actual supported bits on the device.
         if(Bloom::requested()){ BLOOM_INTERCEPT(MATCH) }
+        if(particle_half::requested()){ HALF_INTERCEPT(MATCH) AO_INTERCEPT(MATCH) }
         if(post::aoMode("NIER_AO_V3")){
             AO_INTERCEPT(MATCH)
         }

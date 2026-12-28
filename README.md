@@ -56,8 +56,14 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 
 ## Controls for diagnosis
 
+**Selective half-resolution particles** are experimental and off by default. For the Full profile at native 2560×1440 with 8× MSAA and FSR Off, set `NIER_HDR=full NIER_PARTICLE_WORK=off NIER_PARTICLE_HALF=all` before the launcher command. Keep `NIER_PARTICLES_EXT=2` at its default. This moves only the matched 36-index fog material to a 1280×720 single-sample surface. The game keeps its full-size scene, HUD and other particles. The separate `NIER_FOG` setting controls volumetric fog.
+
+The renderer blends consecutive matching draws together and uses scene depth to reconstruct the edges. Thin objects can lose some mist or show a halo, and texture detail can change. Set `NIER_PARTICLE_HALF=off` or remove the override to restore full-resolution particles. For diagnostics, `first`, `second` and `third` select a single group per rendering scope. The group numbers can change as the camera moves.
+
 | Optional Steam variable | Effect |
 | --- | --- |
+| `NIER_HDR=effects` | Experimental on NVIDIA GPUs with mixed framebuffer samples. At native 2560×1440 with 8× MSAA and FSR Off, keep 8× scene color and depth through lighting. After two frames of dense mist, composite later effects into a single-sample copy of a verified HDR resolve with 8× coverage. Sparse mist or heavy fog sprites return the next frame to full color. Transparent edges and HDR rounding can differ. The default `NIER_HDR=full` keeps multisampled color for effects. |
+| `NIER_PARTICLE_WORK=both` | Experimental fragment shader optimizations for matched sprites and fog. Use `alpha` or `grid` to try them separately. The default `off` retains the original shaders. |
 | `NIER_FOG=full` | Restore full-resolution volumetric fog (default `compact` renders fog volume and horizontal blur at half width/height while filling the full scene grid vertically; `half` remains available). |
 | `NIER_PARTICLES_EXT=0` | Disable extended zero-tint vertex clipping (default `2` clips zero-tint vertices for the three v3.2 particle pairs plus Flooded City's translucent effect triangle lists; `1` limits clipping to the three v3.2 pairs). |
 | `NIER_EFFECT_FOG_ALIAS=0` | Disable guarded fog-LUT cubemap aliasing on matched effect shaders (default `1` reuses the fog lookup when `t12` and `t19` share the same view, sampler, and draw state). |

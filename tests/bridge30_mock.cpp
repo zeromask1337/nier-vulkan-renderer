@@ -1,4 +1,5 @@
 #include "nvr30.h"
+#include "nier_effects.h"
 #include <cassert>
 #include <memory>
 #include <stdexcept>
@@ -406,6 +407,9 @@ struct DxvkContext {
   Rc<DxvkSampler> m_samplers[13];
   Rc<DxvkShader> expected;
   unsigned m_effectFogHits=0,m_effectFogMisses=0,binds=0,draws=0;
+  unsigned m_fxMode=0;
+  bool m_fxExpect=false;
+  dxvk::nier_effects::Workload m_fxWork;
   template<VkShaderStageFlagBits stage> void bindShader(Rc<DxvkShader>&& shader){
     static_assert(stage==VK_SHADER_STAGE_FRAGMENT_BIT);
     m_state.gp.shaders.fs=std::move(shader);
@@ -492,6 +496,18 @@ static void run(){
     assert(shader==prior && cs.draws==k+1);
   }
   assert(cs.m_effectFogHits==2 && cs.m_effectFogMisses==18 && cs.binds==4);
+  for (auto mode:{0u,1u,9u,16u}) for(bool camera:{false,true}) for(auto indices:{4u,36u}) {
+    cs.m_fxMode=mode;
+    cs.m_fxExpect=camera;
+    cs.m_fxWork={};
+    auto packet=indexed;
+    packet.indexCount=indices;
+    assert(d.tryEffectFog(packet));
+    d.pending(&cs);
+    assert(cs.m_fxWork.blocked==(mode==16 && camera && indices==36));
+    assert(shader==d.ps.original);
+  }
+  puts("PASS heavy fog veto scoped to late effects, known camera and 36 indices");
   puts("PASS effectFogAliasHits=2 effectFogAliasMisses=18 immediate and CS rebind, sampler, view, format and PS restore");
 }
 #include "fog_rewrite.inc"

@@ -104,6 +104,10 @@ with tempfile.TemporaryDirectory() as root:
     device=tmp/'msaa_device.inc'
     device.write_text(device.read_text().replace('DxvkDevice::',''))
     extract('../d3d11/d3d11_context.h','    struct Distance4Ticket {', '    void recordDistance4();', 'camera_ticket')
+    extract('../d3d11/d3d11_util.h','  struct D3D11BindingMask {','  template<typename T>', 'camera_mask')
+    extract('../d3d11/d3d11_context.cpp','::ApplyDirtyShaderResources(', '  template<typename ContextType>', 'camera_dirty')
+    dirty=tmp/'camera_dirty.inc'
+    dirty.write_text("void "+dirty.read_text()[2:])
     extract('../d3d11/d3d11_context.cpp','::recordDistance4() {', '  template<typename ContextType>', 'camera_record')
     record=tmp/'camera_record.inc'
     record.write_text("void "+record.read_text()[2:].replace("nierTrackQueue", "DxvkContext::nierTrackQueue"))
