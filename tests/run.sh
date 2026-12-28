@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 # Keep the original post shader fixtures byte-exact. ao_v3 tests all modes separately.
 export NIER_AO_V3=0 NIER_AO_TAPS=0
 export NIER_SHADING_EXT=0 NIER_R26_EXT=0 NIER_PARTICLES_EXT=0 NIER_FSR_OPTS=0
-unset NIER_MSAA NIER_FOG NIER_EFFECT_FOG_ALIAS NIER_PARTICLE_HALF NIER_PARTICLE_WORK
+unset NIER_MSAA NIER_FOG NIER_EFFECT_FOG_ALIAS NIER_PARTICLE_HALF NIER_PARTICLE_WORK NIER_PARTICLE_COMPOSITE
 if [[ ${NVR_CCACHE:-0} == 1 ]]; then
     source tools/ccache.sh
 fi
@@ -60,7 +60,7 @@ if [[ -n ${NVR_TEST_SLOTS:-} ]]; then extra+=(post_math); fi
 if [[ -n ${NVR_TEST_BLOOM:-} ]]; then extra+=(bloom); fi
 if [[ -n ${NVR_TEST_C2_WRITER:-} ]]; then extra+=(coarse_runtime); fi
 if [[ -n ${NVR_TEST_C2_MATRIX:-} ]]; then extra+=(coarse_ir); mkdir "$temp/coarse"; fi
-for test in half_inputs half_composite half_packets modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync cascade post seed_ext effects_seed "${extra[@]}"; do
+for test in particle_bounds half_fast half_inputs half_composite half_packets modes device vertex bilateral contour distortion palette probes spatial streams mesh cull buffer_pool renderer sync cascade post seed_ext effects_seed "${extra[@]}"; do
     echo "Testing $test"
     math=()
     case "$test" in r26_probe|r26_light|post_math|ao_math) math=(-ffp-contract=off -march=native);; esac
@@ -128,6 +128,10 @@ env -u VK_INSTANCE_LAYERS SteamAppId=524220 ./run.sh "$temp/NieRAutomata.exe"
 if env -u VK_INSTANCE_LAYERS SteamAppId=524220 NIER_PARTICLE_HALF=typo ./run.sh "$temp/NieRAutomata.exe" 2>/dev/null; then exit 1; fi
 for half in off 0 all 1 first second third; do
     env -u VK_INSTANCE_LAYERS SteamAppId=524220 NIER_PARTICLE_HALF="$half" ./run.sh "$temp/NieRAutomata.exe"
+done
+if env -u VK_INSTANCE_LAYERS SteamAppId=524220 NIER_PARTICLE_COMPOSITE=typo ./run.sh "$temp/NieRAutomata.exe" 2>/dev/null; then exit 1; fi
+for path in full tiles quad both; do
+    env -u VK_INSTANCE_LAYERS SteamAppId=524220 NIER_PARTICLE_COMPOSITE="$path" ./run.sh "$temp/NieRAutomata.exe"
 done
 echo "PASS fresh shaders, launch options and unsupported launch guards"
 echo "Testing ao_v3 and ao_taps"

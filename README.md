@@ -60,6 +60,8 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 
 The renderer blends consecutive matching draws together and uses scene depth to reconstruct the edges. Thin objects can lose some mist or show a halo, and texture detail can change. Set `NIER_PARTICLE_HALF=off` or remove the override to restore full-resolution particles. For diagnostics, `first`, `second` and `third` select a single group per rendering scope. The group numbers can change as the camera moves.
 
+With half-resolution particles enabled, `NIER_PARTICLE_COMPOSITE=tiles` skips transparent 16×16 tiles while keeping a filtering border. This option requires geometry shaders. `quad` lets adjacent pixels share depth reads, and `both` enables both experiments. Unsupported configurations fall back to the available features. Use `full` (the default) to restore the full-screen composite.
+
 | Optional Steam variable | Effect |
 | --- | --- |
 | `NIER_HDR=effects` | Experimental on NVIDIA GPUs with mixed framebuffer samples. At native 2560×1440 with 8× MSAA and FSR Off, keep 8× scene color and depth through lighting. After two frames of dense mist, composite later effects into a single-sample copy of a verified HDR resolve with 8× coverage. Sparse mist or heavy fog sprites return the next frame to full color. Transparent edges and HDR rounding can differ. The default `NIER_HDR=full` keeps multisampled color for effects. |

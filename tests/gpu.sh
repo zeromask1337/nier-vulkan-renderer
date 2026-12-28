@@ -9,6 +9,10 @@ cd "$(dirname "$0")/.."
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 flags=(-std=c++20 -O2 -Itemporal -Itemporal/generated)
+python3 -B tools/compile.py "$temp/composite"
+"${CXX:-g++}" -std=c++20 -O2 -Isrc -I"$temp/composite" tests/half_composite_gpu.cpp \
+    -l:libvulkan.so.1 -o "$temp/half_composite_gpu"
+"$temp/half_composite_gpu"
 glslangValidator -V --target-env vulkan1.2 -S comp temporal/motion.comp -o "$temp/motion.spv"
 spirv-val --target-env vulkan1.2 "$temp/motion.spv"
 glslangValidator -V --target-env vulkan1.2 -S comp temporal/motion.comp --vn nvr_motion -o "$temp/fsr_motion.hpp"

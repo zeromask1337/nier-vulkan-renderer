@@ -54,6 +54,10 @@ case "${NIER_PARTICLE_HALF:-off}" in
     off|0|all|1|first|second|third) ;;
     *) echo "NIER_PARTICLE_HALF accepts off, all, first, second or third" >&2; exit 2 ;;
 esac
+case "${NIER_PARTICLE_COMPOSITE:-full}" in
+    full|tiles|quad|both) ;;
+    *) echo "NIER_PARTICLE_COMPOSITE accepts full, tiles, quad or both" >&2; exit 2 ;;
+esac
 bridge="$base/bridge/run.sh"
 [[ -x $bridge ]] || { echo "Use a complete NVR installation." >&2; exit 1; }
 case "${NIER_VK_RENDERER:-scene}" in

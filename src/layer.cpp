@@ -923,7 +923,7 @@ void VKAPI_CALL DestroyInstance(VkInstance i,const VkAllocationCallbacks* alloc)
     }
     ((PFN_vkDestroyInstance)get(i,"vkDestroyInstance"))(i,alloc);
 }
-bool supported(Instance parent,VkPhysicalDevice gpu,bool& quad) {
+bool supported(Instance parent,VkPhysicalDevice gpu,bool& quad,bool& tiles) {
     if(!parent.enabled) return false;
     auto get=(PFN_vkGetPhysicalDeviceProperties2)parent.next(parent.instance,"vkGetPhysicalDeviceProperties2");
     if(!get) return false;
@@ -937,6 +937,7 @@ bool supported(Instance parent,VkPhysicalDevice gpu,bool& quad) {
     get(gpu,&info);
     quad=(groups.supportedStages&VK_SHADER_STAGE_FRAGMENT_BIT) && (groups.supportedOperations&VK_SUBGROUP_FEATURE_QUAD_BIT);
     auto& p=info.properties;
+    tiles=particle_half::tileLimits(p.limits);
     return nier_compat::supported(p,fp.shaderSignedZeroInfNanPreserveFloat32);
 }
 void configureFog(Motion& motion,bool viewport) {
@@ -977,8 +978,8 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
         if(post::aoMode("NIER_AO_V3") || particle_half::requested()){ AO_INTERCEPT(GET) }
         else if(v->bloom.enabled){ BLOOM_INTERCEPT(GET) }
 #undef GET
-        bool quad=false;
-        if(supported(parent,gpu,quad)) {
+        bool quad=false,tiles=false;
+        if(supported(parent,gpu,quad,tiles)) {
             Dispatch api{v->CreateGraphicsPipelines,v->DestroyPipeline,
                 (PFN_vkCreateShaderModule)gdpa(*out,"vkCreateShaderModule"),
                 (PFN_vkDestroyShaderModule)gdpa(*out,"vkDestroyShaderModule"),
@@ -987,6 +988,10 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice gpu,const VkDeviceCreateInfo* 
                 v->backend=std::make_unique<Renderer>(*out,api);
                 if(particle_half::requested() && !dxvk::nvr_fsr::mode && !requested4x()){
                     auto half=std::make_unique<particle_half::Pass>();
+                    // The pinned DXVK bridge exposes the enabled core features here.
+                    const bool gs=info->pEnabledFeatures && info->pEnabledFeatures->geometryShader;
+                    half->composite={tiles && gs && particle_half::wantsTiles(),
+                                     quad && particle_half::wantsQuad()};
                     if(half->init(*out,api,gdpa,gpu,parent.instance,parent.next))v->half=std::move(half);
                 }
                 if(v->CmdDraw && v->CmdBindDescriptorSets && v->CmdPushConstants &&

@@ -141,6 +141,8 @@ struct Recording {
 
 struct Pass {
     const unsigned mode=selection(std::getenv("NIER_PARTICLE_HALF"));
+    Composite composite;
+    std::atomic_uint tiled{},shared{};
     VkDevice device{};
     PFN_vkGetDeviceProcAddr next{};
     VkPhysicalDeviceMemoryProperties mem{};
@@ -180,9 +182,9 @@ struct Pass {
     }
     void report(unsigned long long frame) const {
         fprintf(stderr,"NVR particles frame=%llu halfPrograms=%u halfMatches=%u halfDraws=%u halfComposites=%u "
-            "halfReasons=%u halfFailures=%u halfTargets=%u\n",
+            "halfReasons=%u halfFailures=%u halfTargets=%u halfTiled=%u halfQuad=%u\n",
             frame,created.load(),matches.load(),redirected.load(),composites.load(),reasons.load(),
-            failures.load(),targets.load());
+            failures.load(),targets.load(),tiled.load(),shared.load());
         fprintf(stderr,"NVR particles frame=%llu halfEnd=%u halfBind=%u halfState=%u halfDescriptor=%u "
             "halfForeign=%u halfInterrupt=%u\n",frame,stops[endScope].load(),stops[newPipeline].load(),
             stops[newState].load(),stops[newDepthView].load(),stops[otherDraw].load(),stops[interrupted].load());
@@ -346,16 +348,16 @@ struct Pass {
     void transition(VkCommandBuffer cmd,Target& t,bool sample) const noexcept {
         constexpr auto color=VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         constexpr auto ds=VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-        constexpr auto frag=VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        const auto readers=t.path.reads();
         VkImageMemoryBarrier2 image{};
         image.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
         image.image=t.image;
         image.srcQueueFamilyIndex=image.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         image.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
-        image.srcStageMask=sample?color:(frag|color);
+        image.srcStageMask=sample?color:(readers|color);
         image.srcAccessMask=sample?VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT:
             (VK_ACCESS_2_SHADER_SAMPLED_READ_BIT|VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        image.dstStageMask=sample?frag:color;
+        image.dstStageMask=sample?readers:color;
         image.dstAccessMask=sample?VK_ACCESS_2_SHADER_SAMPLED_READ_BIT:
             (VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         image.oldLayout=sample?VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED;
@@ -375,7 +377,7 @@ struct Pass {
         if(!c.target){
             if(targets.fetch_add(1)>=12){--targets;reasons|=2048;return false;}
             auto t=std::unique_ptr<Target>(new(std::nothrow) Target);
-            if(!t || !t->init(device,next,mem,{c.program.dynamic.data(),c.program.count})){
+            if(!t || !t->init(device,next,mem,{c.program.dynamic.data(),c.program.count},composite)){
                 --targets;++failures;c.state.disabled=true;return false;
             }
             c.allocated=c.program.dynamic;
@@ -420,7 +422,9 @@ struct Pass {
         CmdSetScissorWithCount(cmd,1,&b.sc);
         if(b.cull)CmdSetCullMode(cmd,VK_CULL_MODE_NONE);
         CmdBindDescriptorSets(cmd,gfx,t.layout,0,1,&c.composite,0,nullptr);
-        CmdDraw(cmd,3,1,0,0);
+        CmdDraw(cmd,t.path.vertices(),1,0,0);
+        if(t.path.tiles)++tiled;
+        if(t.path.quad)++shared;
         if(b.cull)CmdSetCullMode(cmd,b.cull);
         CmdBindDescriptorSets(cmd,gfx,b.layout,0,3,b.sets.data(),0,nullptr);
         api.bind(cmd,gfx,b.bound);

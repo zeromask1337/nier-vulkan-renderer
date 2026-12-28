@@ -4,6 +4,7 @@
 using namespace nvr::particle_half;
 template<class T> T h(uintptr_t n){return reinterpret_cast<T>(n);}
 static std::string calls;
+static bool expectTiles;
 static void VKAPI_CALL draw(VkCommandBuffer,uint32_t n,uint32_t m,uint32_t first,int32_t offset,uint32_t base){
     assert(n==36 && m==1 && first==12 && offset==-6 && !base);
     calls+='d';
@@ -14,6 +15,8 @@ static void VKAPI_CALL bind(VkCommandBuffer,VkPipelineBindPoint,VkPipeline p){
 static void VKAPI_CALL barrier(VkCommandBuffer,const VkDependencyInfo* p){
     assert(p->memoryBarrierCount==1 && p->imageMemoryBarrierCount==1);
     auto& t=*p->pImageMemoryBarriers;
+    assert(bool(t.dstStageMask&VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)==expectTiles);
+    assert(t.dstStageMask&VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
     assert(t.image==h<VkImage>(9) && t.oldLayout==VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
            t.newLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     calls+='T';
@@ -87,7 +90,10 @@ int main(){
     p.CmdSetDepthTestEnable=[](VkCommandBuffer,VkBool32 active){assert(active);calls+='Z';};
     p.CmdBindDescriptorSets=[](VkCommandBuffer,VkPipelineBindPoint,VkPipelineLayout,uint32_t,uint32_t n,
                                   const VkDescriptorSet*,uint32_t,const uint32_t*){calls+=n==1?'1':'3';};
-    p.CmdDraw=[](VkCommandBuffer,uint32_t n,uint32_t m,uint32_t,uint32_t){assert(n==3 && m==1);calls+='F';};
+    p.CmdDraw=[](VkCommandBuffer,uint32_t n,uint32_t m,uint32_t first,uint32_t base){
+        assert(n==(expectTiles?14400u:3u) && m==1 && !first && !base);
+        calls+='F';
+    };
     b.source=h<VkPipeline>(12);
     for(int j=0;j<3;++j){
         assert(p.rebind(cmd,b.source));
@@ -100,7 +106,10 @@ int main(){
     p.finish(cmd);
     assert(calls=="dddETRCvsn1Fb3BZ" && p.composites==1 && p.redirected==3 && !c->active);
     calls.clear();c->active=true;
+    expectTiles=true;
+    c->target->path={true,true};
     assert(!p.setState(cmd,&State::depth,VkBool32(VK_FALSE)));
+    assert(p.tiled==1 && p.shared==1);
     assert(calls=="ETRCvsn1Fb3BZ" && !c->active && !b.depth);
     assert(p.stops[Pass::newState]==1 && p.stops[Pass::otherDraw]==1);
     setenv("NIER_PARTICLE_HALF","second",1);

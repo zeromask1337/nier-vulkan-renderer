@@ -1,4 +1,5 @@
 #pragma once
+#include "particle_bounds.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -130,7 +131,8 @@ class Target {
         s.magFilter=s.minFilter=VK_FILTER_NEAREST;
         if(!create(api.CreateSampler,s,nearest))return false;
         const VkDescriptorSetLayoutBinding bindings[]={
-            {0,combined,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
+            {0,combined,1,VK_SHADER_STAGE_FRAGMENT_BIT |
+                (path.tiles?VkShaderStageFlags(VK_SHADER_STAGE_VERTEX_BIT):0u),nullptr},
             {1,combined,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr}
         };
         VkDescriptorSetLayoutCreateInfo l{};
@@ -157,7 +159,7 @@ class Target {
         (void)dynamics;
         return false;
 #else
-        VkPipelineShaderStageCreateInfo stages[2]{};
+        VkPipelineShaderStageCreateInfo stages[3]{};
         auto stage=[&](unsigned index,VkShaderStageFlagBits type,std::span<const uint32_t> code){
             VkShaderModuleCreateInfo s{};
             s.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -168,8 +170,16 @@ class Target {
             stages[index].pName="main";
             return create(api.CreateShaderModule,s,stages[index].module);
         };
-        if(!stage(0,VK_SHADER_STAGE_VERTEX_BIT,shaders::half_particle_vs))return false;
-        if(!stage(1,VK_SHADER_STAGE_FRAGMENT_BIT,shaders::half_particle_fs)){
+        using Words=std::span<const uint32_t>;
+        const auto vs=path.tiles?Words(shaders::half_particle_tiles_vs):Words(shaders::half_particle_vs);
+        const auto fs=path.quad?Words(shaders::half_particle_fast_fs):Words(shaders::half_particle_fs);
+        if(!stage(0,VK_SHADER_STAGE_VERTEX_BIT,vs))return false;
+        if(!stage(1,VK_SHADER_STAGE_FRAGMENT_BIT,fs)){
+            api.DestroyShaderModule(device,stages[0].module,nullptr);
+            return false;
+        }
+        if(path.tiles && !stage(2,VK_SHADER_STAGE_GEOMETRY_BIT,Words(shaders::half_particle_tiles_gs))){
+            api.DestroyShaderModule(device,stages[1].module,nullptr);
             api.DestroyShaderModule(device,stages[0].module,nullptr);
             return false;
         }
@@ -178,7 +188,7 @@ class Target {
         vertices.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
         VkPipelineInputAssemblyStateCreateInfo assembly{};
         assembly.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        assembly.topology=path.tiles?VK_PRIMITIVE_TOPOLOGY_POINT_LIST:VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo viewport{};
         viewport.sType=VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
         VkPipelineRasterizationStateCreateInfo raster{};
@@ -219,7 +229,7 @@ class Target {
         VkGraphicsPipelineCreateInfo p{};
         p.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         p.pNext=&rendering;
-        p.stageCount=2;
+        p.stageCount=path.tiles?3:2;
         p.pStages=stages;
         p.pVertexInputState=&vertices;
         p.pInputAssemblyState=&assembly;
@@ -232,12 +242,13 @@ class Target {
         p.layout=layout;
         p.basePipelineIndex=-1;
         const auto result=api.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&p,nullptr,&pipeline);
-        for(auto& shader:stages)api.DestroyShaderModule(device,shader.module,nullptr);
+        for(unsigned i=0;i<p.stageCount;++i)api.DestroyShaderModule(device,stages[i].module,nullptr);
         return result==VK_SUCCESS && pipeline;
 #endif
     }
 
 public:
+    Composite path;
     VkImage image{};
     VkImageView view{};
     VkPipeline pipeline{};
@@ -251,7 +262,7 @@ public:
     // The caller admits only supported dynamic states and supplies their
     // values at composite time. Both counts are dynamic for the full-screen draw.
     bool init(VkDevice d,PFN_vkGetDeviceProcAddr next,const VkPhysicalDeviceMemoryProperties& props,
-              std::span<const VkDynamicState> dynamics) noexcept {
+              std::span<const VkDynamicState> dynamics,Composite selected) noexcept {
         if(device || !d || !next || !props.memoryTypeCount || props.memoryTypeCount>VK_MAX_MEMORY_TYPES)
             return false;
         bool viewport=false,scissor=false;
@@ -260,8 +271,16 @@ public:
             if(state==VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT)scissor=true;
         }
         if(!viewport || !scissor || !api.load(d,next))return false;
-        device=d;
-        if(attachment(props) && descriptors() && composite(dynamics))return true;
+        device=d;path=selected;
+        if(attachment(props) && descriptors()){
+            if(composite(dynamics))return true;
+            // The original triangle can still use the superset descriptor layout.
+            if(path.tiles || path.quad){
+                if(pipeline)api.DestroyPipeline(device,pipeline,nullptr);
+                pipeline={};path={};
+                if(composite(dynamics))return true;
+            }
+        }
         release();
         return false;
     }

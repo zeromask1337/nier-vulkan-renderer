@@ -16,7 +16,8 @@ source = pathlib.Path(__file__).resolve().parents[1] / "shaders"
 dest = pathlib.Path(sys.argv[1]).resolve()
 dest.mkdir(parents=True, exist_ok=True)
 code = ["#pragma once", "#include <cstdint>", "namespace nvr::shaders {"]
-for name in ["half_particle_vs", "half_particle_fs", "rigid", "instanced", "skinned", "depth", "negative", "motion", "motion_zero", "motion_discard", "bloom_a", "cascade_c4",
+for name in ["half_particle_vs", "half_particle_fs", "half_particle_tiles_vs", "half_particle_tiles_gs", "half_particle_fast_fs",
+             "rigid", "instanced", "skinned", "depth", "negative", "motion", "motion_zero", "motion_discard", "bloom_a", "cascade_c4",
              "cascade", "cascade_safe9", "cascade_fast", "cascade_projected", "volume", "fog_h", "fog_v", "volume_half", "fog_cell_h", "fog_cell_v", "fog_compact_h", "fog_compact_v", "fog_reconstruct", "mist", "dust", "dust_library", "dust_empty", "cutout", "cutout_skin"]:
     target = dest / (name + ".spv")
     stage = "vert" if name in {"rigid", "instanced", "skinned"} else "frag"
@@ -24,8 +25,8 @@ for name in ["half_particle_vs", "half_particle_fs", "rigid", "instanced", "skin
     if name.startswith(("fog_compact","fog_recon")):program="compact"
     if name in ("motion_discard","bloom_a"):program=name
     if name.startswith("half_particle_"):
-        program = "half_particle"
-        stage = "vert" if name.endswith("_vs") else "frag"
+        program = name.rsplit("_", 1)[0]
+        stage = {"vs":"vert", "gs":"geom", "fs":"frag"}[name.rsplit("_", 1)[1]]
     subprocess.run(["glslc", "--target-env=vulkan1.2", "-O", "-D" + name.upper(),
                     source / f"{program}.{stage}", "-o", target], check=True)
     # Match the FP environment of the known material. GLSL clamp ordinarily
