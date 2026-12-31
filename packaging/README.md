@@ -24,6 +24,8 @@ The same GPU must support all of the following.
 
 Both profiles require the regular 64-bit executable from Steam AppID 524220, build 26534214. They check the executable SHA-256 and skip the mod if the hash differs or a local dinput8.dll, dxgi.dll or d3d11.dll is present. The compatibility executable is unsupported.
 
+Full also stages `nier_engine_opt.dll` in the temporary launch directory. This read-only component reports a single `nier_engine_opt` entry in DXGI logging. It enables zero engine patches, even with `NVR_OPT_STATE_FLUSH=1`. A `hash_mismatch` on the temporary Screen menu image is expected and does not affect rendering. Use `NIER_FSR_MENU=0` to check the stock executable. The package includes no XInput proxy.
+
 ## Install
 
 Use desktop Steam with Proton and working Vulkan. Start the unmodified game once, close it, back up your saves and copy your existing Steam Launch Options somewhere safe. Start with no other rendering or timing mods. Use a writable Linux filesystem under your home directory with executable permissions and normal symlink support. Allow at least 1 GiB free for Full. Avoid installing inside the Steam game or Proton folders.

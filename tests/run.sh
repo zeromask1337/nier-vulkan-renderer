@@ -35,6 +35,9 @@ compile_test() {
             "$@" "tests/$name.cpp" -o "$temp/$name" -l:libcrypto.so.3 -pthread
     fi
 }
+echo "Testing engine_opt"
+compile_test engine_opt
+python3 -B tests/test_engine_opt.py "$temp/engine_opt"
 post=()
 geometry=()
 extra=()

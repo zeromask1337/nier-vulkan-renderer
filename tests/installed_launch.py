@@ -33,7 +33,9 @@ def verify(image):
     assert hashlib.sha256(program).hexdigest()==menu.SCREEN
     archive=launch/"data"/menu.english.ARCHIVE
     assert archive.is_file() and not archive.is_symlink() and archive.stat().st_nlink==1
-    assert all((launch/f).is_file() for f in ("dxgi.dll","d3d11.dll","dinput8.dll","AutomataHighFPS.ini"))
+    assert all((launch/f).is_file() for f in ("dxgi.dll","d3d11.dll","nier_engine_opt.dll","dinput8.dll","AutomataHighFPS.ini"))
+    assert os.environ["NVR_ENGINE_OPT_STAGED"] == "1"
+    assert not (launch/"xinput1_4.dll").exists()
     print("Verified launch-private menu, UI archive, both Vulkan layers, uncapped DXVK, choice",menu.MODES[preset])
 
 def exercise(base,exe):

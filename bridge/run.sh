@@ -6,6 +6,7 @@ if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
     if [[ -f "$guard" ]]; then python3 -I -B "$guard" || exit $?; fi
 fi
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+unset NVR_ENGINE_OPT_STAGED
 if (( $# == 0 )); then
     printf '"%s/run.sh" %%command%%\n' "$base"
     exit 0
@@ -58,6 +59,12 @@ fi
 [[ -d "$tmp/data" ]] || ln -s -- "$game/data" "$tmp/"
 ln -s -- "$game/steam_api64.dll" "$tmp/"
 cp -- "$base/bin/"{d3d11,dxgi}.dll "$tmp/"
+# Historical DXVK pairs have no host. Only advertise a private regular copy.
+host="$base/bin/nier_engine_opt.dll"
+if [[ -f "$host" && ! -L "$host" ]]; then
+    cp -- "$host" "$tmp/"
+    export NVR_ENGINE_OPT_STAGED=1
+fi
 args[index]="$tmp/NieRAutomata.exe"
 case "${NIER_FPS:-unlimited}" in
     unlimited)

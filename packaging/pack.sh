@@ -15,7 +15,7 @@ cp run.sh "$p/engine.sh"
 cp --parents build/nvr.{so,json} bridge/{run.sh,setup-highfps.sh,menu.py,english.py} bridge/shading/{run.sh,build/nier.so,build/nier.json} "$p/"
 cp bridge/licenses/* temporal/LICENSE-FidelityFX.txt "$release"/licenses/* "$p/bridge/licenses/"
 cmp bridge/bin/screen.bin "$release/bin/screen.bin"
-cp "$release"/bin/{screen.bin,d3d11.dll,dxgi.dll} "$p/bridge/bin/"
+cp "$release"/bin/{screen.bin,d3d11.dll,dxgi.dll,nier_engine_opt.dll} "$p/bridge/bin/"
 (cd "$p"; find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >../manifest; mv ../manifest SHA256SUMS)
 python3 -B - "$p" <<'PY'
 from pathlib import Path
@@ -29,7 +29,9 @@ with zipfile.ZipFile(p.parent/name,'w',compression=zipfile.ZIP_DEFLATED,compress
     for f in sorted(p.rglob("*")):
         if f.is_dir(): continue
         data=f.read_bytes()
-        if f.is_symlink() or f.suffix.lower() in {'.exe','.dat','.cpk','.rdc','.ini'} or f.name.lower()=='dinput8.dll' or any(b in data for b in forbidden):
+        if f.suffix.lower()=='.dll' and (f.parent!=p/'bridge/bin' or f.name not in {'d3d11.dll','dxgi.dll','nier_engine_opt.dll'}):
+            raise ValueError(f)
+        if f.is_symlink() or f.suffix.lower() in {'.exe','.dat','.cpk','.rdc','.ini'} or any(b in data for b in forbidden):
             raise ValueError(f)
         info=zipfile.ZipInfo.from_file(f,f.relative_to(p.parent))
         if epoch is not None:
