@@ -1,5 +1,8 @@
 #pragma once
 
+#include <memory>
+#include <type_traits>
+
 #include "../util/util_env.h"
 #include "../util/log/log.h"
 
@@ -19,7 +22,7 @@ namespace dxvk::nier_opt {
     return CompareStringOrdinal(actual.c_str(), -1, expected.c_str(), -1, TRUE) == CSTR_EQUAL;
   }
 
-  inline void load() {
+  inline void load() noexcept try {
     if (env::getEnvVar("SteamAppId") != "524220")
       return;
     const auto exe = modulePath(nullptr);
@@ -44,21 +47,23 @@ namespace dxvk::nier_opt {
         !samePath(dxgi, directory + L"dxgi.dll"))
       return failure("bridge_path_mismatch");
     const auto path = directory + L"nier_engine_opt.dll";
-    HMODULE host = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> host(
+        LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
     if (!host)
       return failure("load_failed");
     using Initialize = const char* (WINAPI*)();
-    auto init = reinterpret_cast<Initialize>(GetProcAddress(host, "NvrEngineOptInitializeV1"));
-    const char* diagnostic = init && samePath(host, path) ? init() : nullptr;
-    if (!diagnostic) {
-      FreeLibrary(host);
+    auto init = reinterpret_cast<Initialize>(GetProcAddress(host.get(), "NvrEngineOptInitializeV1"));
+    const char* diagnostic = init && samePath(host.get(), path) ? init() : nullptr;
+    if (!diagnostic)
       return failure("initialization_failed");
-    }
     // Keep the successful LoadLibrary reference for the process lifetime.
+    host.release();
     Logger::info(str::format("nier_engine_opt ", diagnostic));
+  } catch (...) {
+    // Path handling and logging can both throw. Let swap chain creation continue.
   }
 
-  inline void initialize() {
+  inline void initialize() noexcept {
     // First non-D3D12 swap chain, outside DllMain. No per-frame work.
     static const bool done = (load(), true);
     (void)done;

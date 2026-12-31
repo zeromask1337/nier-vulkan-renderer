@@ -92,6 +92,11 @@ void checkHost() {
     report.options.read(L"NVR_OPT_UNKNOWN=1");
     report.verify(image.digest, imageSize, read);
     assert(std::string_view(report.status) == "invalid_option");
+    print();
+    report.options = {};
+    report.options.read(L"NVR_OPT_STATE_FLUSH=\"bad\"");
+    report.verify(image.digest, imageSize, read);
+    print();
     report.options = {};
     report.options.read(L"NVR_OPT_STATE_FLUSH=1");
     report.verify(image.digest, imageSize, read);

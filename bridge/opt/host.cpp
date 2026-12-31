@@ -3,23 +3,31 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <psapi.h>
+#include <array>
+#include <cstdlib>
 #include <cwchar>
+#include <memory>
 #include "host.hpp"
 
 namespace {
 using namespace nvr::opt;
 static_assert(sizeof(void*) == 8);
 
-bool hashFile(HANDLE file, Digest& digest) {
+using Scratch = std::array<wchar_t, 32768>;
+
+bool hashFile(HANDLE file, Digest& digest, Scratch& scratch) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
         return false;
     BCRYPT_HASH_HANDLE hash = nullptr;
     bool ok = false;
     if (BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
-        uint8_t block[32 * 1024];
+        // CreateFileW has consumed the path. Reuse its storage for file bytes.
+        constexpr DWORD blockSize = 32 * 1024;
+        static_assert(blockSize <= sizeof(scratch));
+        auto* block = reinterpret_cast<PUCHAR>(scratch.data());
         DWORD count;
-        while (ReadFile(file, block, sizeof(block), &count, nullptr)) {
+        while (ReadFile(file, block, blockSize, &count, nullptr)) {
             if (!count) {
                 ok = BCryptFinishHash(hash, digest.data(), DWORD(digest.size()), 0) >= 0;
                 break;
@@ -34,11 +42,15 @@ bool hashFile(HANDLE file, Digest& digest) {
 }
 
 void inspect(Report& report) {
+    std::unique_ptr<Scratch, decltype(&std::free)> scratch(
+        static_cast<Scratch*>(std::malloc(sizeof(Scratch))), &std::free);
+    if (!scratch)
+        return;
     HMODULE image = GetModuleHandleW(nullptr);
     MODULEINFO info{};
-    wchar_t path[32768];
-    DWORD length = GetModuleFileNameW(nullptr, path, DWORD(std::size(path)));
-    if (!length || length >= std::size(path) || !image ||
+    auto* path = scratch->data();
+    DWORD length = GetModuleFileNameW(nullptr, path, DWORD(scratch->size()));
+    if (!length || length >= scratch->size() || !image ||
         !GetModuleInformation(GetCurrentProcess(), image, &info, sizeof(info)) ||
         info.lpBaseOfDll != image)
         return;
@@ -52,7 +64,7 @@ void inspect(Report& report) {
     if (file == INVALID_HANDLE_VALUE)
         return;
     Digest digest;
-    if (hashFile(file, digest)) {
+    if (hashFile(file, digest, *scratch)) {
         report.verify(digest, info.SizeOfImage, [image](uint32_t rva, uint8_t* out, size_t count) {
             const auto address = reinterpret_cast<uintptr_t>(image) + rva;
             MEMORY_BASIC_INFORMATION region{};

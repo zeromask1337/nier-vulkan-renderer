@@ -18,6 +18,8 @@ using Trampoline = std::unique_ptr<void, ReleasePage>;
 [[nodiscard]] Trampoline makeTrampoline(uintptr_t nextIp, std::span<const uint8_t> code) noexcept;
 
 namespace detail {
+static_assert(sizeof(uintptr_t) == 8);
+
 struct AddressSpace {
     uintptr_t minimum, maximum; // inclusive
     uintptr_t granularity, pageSize;

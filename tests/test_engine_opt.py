@@ -18,16 +18,24 @@ STEAM = "09854c2d45d9a72e66357e72f50cee379bb2eafe35b3d64e5e88f4eddc8613fa"
 
 def diagnostics(test):
     rows = [json.loads(line) for line in subprocess.check_output([test], text=True).splitlines()]
-    assert [row["status"] for row in rows] == [
-        "verified", "verified", "hash_mismatch", "site_mismatch", "site_mismatch"]
-    for i, row in enumerate(rows):
+    expected = [
+        ("verified", 0, "match", "match"),
+        ("invalid_option", 0, "match", "match"),     # Unknown key
+        ("invalid_option", None, "match", "match"),  # Invalid registered value
+        ("verified", 1, "match", "match"),
+        ("hash_mismatch", 1, "unchecked", "unchecked"),
+        ("site_mismatch", 1, "mismatch", "match"),
+        ("site_mismatch", 1, "match", "mismatch"),
+    ]
+    for row, (status, requested, entry, call) in zip(rows, expected, strict=True):
+        assert row["status"] == status
         assert row["schema"] == 1 and row["initialized"] and row["pid"] == 42
-        assert row["active_patches"] == 0 and row["options_valid"]
-        assert row["features"] == {"NVR_OPT_STATE_FLUSH": {"requested": int(i != 0), "enabled": 0}}
-        assert (row["sha256"] == STEAM) == (i != 2)
+        assert row["active_patches"] == 0 and row["options_valid"] is (status != "invalid_option")
+        assert row["features"] == {"NVR_OPT_STATE_FLUSH": {"requested": requested, "enabled": 0}}
+        assert (row["sha256"] == STEAM) == (status != "hash_mismatch")
         assert row["sites"] == {
-            key: {"rva": rva, "status": "unchecked" if i == 2 else "mismatch" if i == n else "match"}
-            for key, rva, n in [("state_flush", "0x2554f0", 3), ("state_flush_call", "0x255f4d", 4)]
+            "state_flush": {"rva": "0x2554f0", "status": entry},
+            "state_flush_call": {"rva": "0x255f4d", "status": call},
         }
     if os.environ.get("NVR_TEST_EXE"):
         print("PASS read-only Steam PE SHA-256 and exact state flush sites 0x2554f0, 0x255f4d")
@@ -122,7 +130,13 @@ def win64():
     host = binary / HOST
     export = "NvrEngineOptInitializeV1"
     info = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", host], text=True)
-    assert "pei-x86-64" in info and export in info
+    assert "pei-x86-64" in info
+    # Check both counts so extra ordinal-only exports cannot go unnoticed.
+    assert re.search(r"(?m)^\s*Export Address Table\s+0*1\s*$", info)
+    assert re.search(r"(?m)^\s*\[Name Pointer/Ordinal\] Table\s+0*1\s*$", info)
+    names = info.partition("[Ordinal/Name Pointer] Table")[2].strip().split("\n\n", 1)[0]
+    exports = [line.split()[-1] for line in names.splitlines() if line.lstrip().startswith("[")]
+    assert exports == [export], names
     imports = {s.lower() for s in re.findall(r"DLL Name: (\S+)", info)}
     assert {"bcrypt.dll", "kernel32.dll"} <= imports
     assert all(name in {"kernel32.dll", "bcrypt.dll", "msvcrt.dll", "ucrtbase.dll", "psapi.dll"}
