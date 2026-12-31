@@ -96,6 +96,8 @@ struct Variant {
                 !meta->pCode || !meta->codeSize || meta->codeSize%4) return Kind::skip;
             const auto size = meta->codeSize / sizeof(uint32_t);
             hash = nier::fingerprint(meta->pCode,size);
+            if(hash==nier::desertCutout && (meta->codeSize!=8088 || !nier::desertLayout(src)))
+                return Kind::skip;
             extended=!nier::known(hash);
             if(extended && (!shadingExt || !nier::known(hash,shadingExt))){
                 if(shadingExt!=3 || !nier::fixedSamples(src) || meta->pNext || meta->flags ||

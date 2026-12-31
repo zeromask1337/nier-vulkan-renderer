@@ -7,6 +7,7 @@
 #include <vulkan/vulkan.h>
 
 namespace nier {
+inline constexpr uint64_t desertCutout = 0x31d3e4074db60c99ull;
 inline unsigned option(const char* key,unsigned limit){
     const char* s=std::getenv(key);
     if(!s)return 2;
@@ -19,6 +20,7 @@ inline bool known(uint64_t hash,unsigned ext){
         case 0xd4dedde3f2728dc4ull:
         case 0x279674ee51f9722aull:
         case 0x9e99d4b6dc732590ull:return true;
+        case desertCutout:
         case 0x0f9f463d4a60d756ull:return ext>=2;
         default:return false;
     }
@@ -43,6 +45,26 @@ inline bool fixedSamples(const VkGraphicsPipelineCreateInfo& p){
         }
     }
     return true;
+}
+
+// This cutout samples a screen-space mask before demoting. Limit the
+// centroid conversion to its verified 8x HDR pipeline and vertex program.
+inline bool desertLayout(const VkGraphicsPipelineCreateInfo& p){
+    if(!fixedSamples(p) || p.pMultisampleState->rasterizationSamples!=VK_SAMPLE_COUNT_8_BIT)
+        return false;
+    auto r=static_cast<const VkPipelineRenderingCreateInfo*>(p.pNext);
+    for(unsigned i=0;i<2;++i){
+        const auto& s=p.pStages[i];
+        auto module=static_cast<const VkShaderModuleCreateInfo*>(s.pNext);
+        if(s.module || s.flags || !s.pName || std::strcmp(s.pName,"main") ||
+           !module || module->sType!=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO ||
+           module->pNext || module->flags || !module->pCode)return false;
+    }
+    auto m=static_cast<const VkShaderModuleCreateInfo*>(p.pStages[0].pNext);
+    return *r->pColorAttachmentFormats==VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        r->depthAttachmentFormat==VK_FORMAT_D24_UNORM_S8_UINT &&
+        r->stencilAttachmentFormat==r->depthAttachmentFormat &&
+        m->codeSize==9448 && fingerprint(m->pCode,m->codeSize/4)==0x7e718cce32092ab2ull;
 }
 
 // Additional constraints for unknown modules, on top of convert(). Accept

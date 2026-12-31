@@ -101,6 +101,11 @@ with tempfile.TemporaryDirectory() as root:
     extract('dxvk_context.cpp','    // Only the immediate thread can publish a plan,','    // Check whether the given resolve modes', 'camera_resolve')
     extract('dxvk_context.cpp','    const bool distance = !format && dstFormat', '    // Specialization ID 2', 'camera_encoder')
     extract('dxvk_device.cpp','  bool DxvkDevice::nierMsaa4()', '  DxvkDevice::~DxvkDevice()', 'msaa_device')
+    extract('dxvk_graphics_state.h','  class DxvkMsInfo {','  class DxvkOmInfo {','desert_ms')
+    extract('dxvk_graphics_state.h','  class DxvkRtInfo {','  class DxvkOmAttachmentBlend {','desert_rt')
+    extract('dxvk_graphics.cpp','  static bool nierDesertPipeline(', '  bool DxvkGraphicsPipeline::canCreateBasePipeline(', 'desert')
+    extract('dxvk_graphics.cpp','        if (nierVertexEnabled(m_device) && nierDesertPipeline(', '        bool canUseDynamicMultisampleState =', 'desert_gate')
+    extract('../d3d11/d3d11_shader.cpp','    std::string debugName() override {return source->debugName()', '\n  };', 'light_name')
     device=tmp/'msaa_device.inc'
     device.write_text(device.read_text().replace('DxvkDevice::',''))
     extract('../d3d11/d3d11_context.h','    struct Distance4Ticket {', '    void recordDistance4();', 'camera_ticket')
@@ -112,12 +117,17 @@ with tempfile.TemporaryDirectory() as root:
     record=tmp/'camera_record.inc'
     record.write_text("void "+record.read_text()[2:].replace("nierTrackQueue", "DxvkContext::nierTrackQueue"))
     extract('../d3d11/d3d11_context.cpp','          auto plan = std::move(m_r07);', '\n        }', 'camera_publish')
-    for test in ('bridge33_distance','shadow_seamless','bridge30','bridge30_mock','bridge30_wind','bridge30_seed','bridge32_shadow'):
+    for test in ('bridge33_distance','bridge33_desert','shadow_seamless','bridge30','bridge30_mock','bridge30_wind','bridge30_seed','bridge32_shadow'):
         sp.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-g','-fno-omit-frame-pointer',
             '-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-fsanitize=address,undefined',
             '-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(src),'-I'+str(src/'../../include/vulkan/include'),
             '-I'+str(src/'../../include/spirv/include'),tests/(test+'.cpp'),'-o',tmp/test],check=True)
         args=sys.argv[2:3] if test=='bridge30_wind' else sys.argv[3:4] if test=='bridge30_mock' else []
+        if test=='bridge33_desert':
+            for mode, ext in (('full',''),('full','0'),('full','1'),('full','2'),('full','3'),('solid','2'),('off','2')):
+                sp.run([tmp/test],env=dict(os.environ, NIER_SHADING=mode, NIER_SHADING_EXT=ext),check=True)
+            print('PASS Desert complete pipeline selection and GPL controls')
+            continue
         sp.run([tmp/test,*args],check=True)
         if test=='bridge30_mock':
             fog_replay(tmp/test, tmp)
