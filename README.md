@@ -1,4 +1,8 @@
-# NieR Vulkan Renderer
+<p align="center">
+  <img src="assets/nier-vulkan-renderer.png" width="160" height="160" alt="A NieR machine hand giving a thumbs-up from a puddle of lava">
+</p>
+
+<h1 align="center">NieR Vulkan Renderer</h1>
 
 Experimental Vulkan rendering and temporal upscaling for **NieR:Automata** on Linux with Steam and Proton. The project includes a DXVK patch set, Vulkan layers, shaders, a launcher and profiling tools.
 
