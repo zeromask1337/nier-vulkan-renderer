@@ -57,7 +57,7 @@ void observeDepth(bool copied, ULONG src, ULONG dst) {
         return;
     const auto count = DWORD(copied ? InterlockedIncrement(&calls) : InterlockedCompareExchange(&calls, 0, 0));
     const auto failed = copied ? InterlockedCompareExchange(&failures, 0, 0) : InterlockedIncrement(&failures);
-    if (copied ? (count != 1 && count % 256) : (failed != 1 && failed % 256))
+    if (!sampleDepth(copied ? count : DWORD(failed)))
         return;
     char line[256];
     const int size = std::snprintf(line, sizeof(line),
@@ -147,6 +147,10 @@ void enableDepth(Report& report, HMODULE image, HANDLE file, Read read, Scratch&
         return;
 
     report.status = installDepth(dispatch, matches);
+    if (!std::strcmp(report.status, "slot_mismatch")) {
+        report.depthCheck = "slot_mismatch";
+        report.status = "site_mismatch";
+    }
     report.depthEnabled = !std::strcmp(report.status, "verified");
     if (!report.depthEnabled)
         return;

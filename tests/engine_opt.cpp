@@ -186,6 +186,10 @@ void checkDepth() {
     self[16] = &src;
     assert(!copy());
     self[1] = &ctx;
+    assert((!copyDepth<Context, View, Resource>(self.data(), nullptr,
+        [](bool, unsigned, unsigned) { assert(false); })));
+    static_assert(sampleDepth(1) && !sampleDepth(2) && !sampleDepth(255));
+    static_assert(sampleDepth(256) && !sampleDepth(257) && sampleDepth(512));
     surface[1] = nullptr;
     assert(!copy());
     surface[1] = &dst;
@@ -226,7 +230,7 @@ void checkDepth() {
     assert(install(2) == "protection_failed" && !slot.published && !slot.restores);
     slot = {};
     slot.conflict = true;
-    assert(install(2) == "site_mismatch" && !slot.published && slot.restores == 1);
+    assert(install(2) == "slot_mismatch" && !slot.published && slot.restores == 1);
     slot = {};
     slot.failures = 1;
     assert(install(2) == "protection_failed" && !slot.published && slot.restores == 2);

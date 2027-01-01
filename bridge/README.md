@@ -27,7 +27,7 @@ The lighting path assumes the targeted scratch images only feed their paired res
 
 ## Files and builds
 
-The bridge build also produces [nier_engine_opt.dll](opt/README.md), a standalone Win64 host with read-only engine checks. DXGI initializes it once from the private launch directory. No engine patches are enabled. The DLL has no dependency on the development XInput companion.
+The bridge build also produces [nier_engine_opt.dll](opt/README.md), a standalone Win64 host with exact game image and instruction checks. DXGI initializes it once from the private launch directory. The experimental depth-copy ownership fix requires explicit opt-in via `NVR_OPT_DEPTH_COPY=1`. All engine options default to off. The DLL has no dependency on the development XInput companion.
 
 The launcher copies the executable and DXVK pair into a private temporary directory and links the installed game data and Steam API there. It removes the temporary directory after a normal exit. The Steam game directory and shared Proton installation stay untouched. An interrupted launch can leave a hidden `.run.*` directory. Keep those directories private.
 

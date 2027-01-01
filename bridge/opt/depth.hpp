@@ -19,6 +19,10 @@ T* member(const void* object, size_t offset) {
     return value;
 }
 
+constexpr bool sampleDepth(uint32_t count) {
+    return count == 1 || count % 256 == 0;
+}
+
 // Match the two early exits and acquire in destination / source order.
 // GetResource returns an owned reference even when both outputs alias.
 // CopySubresourceRegion borrows both. Never retain a view or texture.
@@ -54,14 +58,16 @@ const char* installDepth(Memory& memory, Check matches) noexcept {
         return "site_mismatch";
     if (!memory.writable())
         return "protection_failed";
-    const bool installed = matches() && memory.exchange(false);
+    const bool checked = matches();
+    const bool installed = checked && memory.exchange(false);
     if (!memory.restore()) {
         if (installed)
             memory.exchange(true);
         memory.restore();
         return "protection_failed";
     }
-    return installed ? "verified" : "site_mismatch";
+    if (!checked) return "site_mismatch";
+    return installed ? "verified" : "slot_mismatch";
 }
 
 } // namespace nvr::opt

@@ -86,7 +86,7 @@ rel32 instruction and a completed byte sequence. It reserves a new aligned
 page in the signed 32-bit displacement range, writes into read/write memory,
 then changes it to execute/read and flushes the instruction cache. A failed
 transition frees the page. A successful allocation belongs to its RAII owner.
-The host never calls it in Phase 0.
+The depth-copy fix needs no trampoline.
 
 ## DevBench contract
 
