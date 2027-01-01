@@ -72,7 +72,8 @@ def write(directory, release_name, folder, files):
 
 def player_files(refresh=False):
     base = collect(bridge, [
-        'README.md','RESULTS.md','BASELINE.md','bin/d3d11.dll','bin/dxgi.dll',
+        'README.md','RESULTS.md','BASELINE.md','bin/d3d11.dll','bin/dxgi.dll','bin/nier_engine_opt.dll',
+        'opt/*.cpp','opt/*.hpp','opt/README.md',
         'build-layer.sh','build.sh','licenses/*.txt','licenses/*.md',
         'kernels.py','rebuild-shader.sh','run.sh','setup-highfps.sh',
         'shading/build/nier.json','shading/build/nier.so','shading/nier.json',
@@ -81,7 +82,7 @@ def player_files(refresh=False):
     ])
     # A custom MinGW toolchain can embed absolute C++ diagnostic paths even
     # after stripping. A local build may work fine, but keep these out of ZIPs.
-    for path in (base["bin/d3d11.dll"], base["bin/dxgi.dll"]):
+    for path in (base["bin/d3d11.dll"], base["bin/dxgi.dll"], base["bin/nier_engine_opt.dll"]):
         blob = path.read_bytes()
         if any(prefix in blob for prefix in (b"/home/", b"/Users/", b"/root/")):
             raise ValueError(f"{path.name} contains a local path. Rebuild with -ffile-prefix-map.")
@@ -92,6 +93,7 @@ def player_files(refresh=False):
         'temporal/*.hpp','temporal/*.cpp','temporal/*.comp','temporal/*.py',
         'temporal/*.md','temporal/*.txt','temporal/generated/*.hpp',
         'tools/compile.py','tools/contour.py','build/contour_words.hpp','bridge/SHA256SUMS','tests/run.sh',
+        'tests/engine_opt.cpp','tests/test_engine_opt.py',
         'tests/modes.cpp','tests/device.cpp','tests/vertex.cpp','tests/bilateral.cpp','tests/contour.cpp','tests/palette.cpp','tests/probes.cpp',
         'tests/spatial.cpp','tests/streams.cpp','tests/renderer.cpp','tests/mesh.cpp','tests/buffer_pool.cpp',
     ])
@@ -105,7 +107,7 @@ def player_files(refresh=False):
         raise ValueError('incomplete or stale shader build')
     player.update(spirv)
     player.update({'bridge/'+n:p for n,p in base.items()})
-    required = {'build/nvr.so','bridge/bin/dxgi.dll','bridge/bin/d3d11.dll',
+    required = {'build/nvr.so','bridge/bin/dxgi.dll','bridge/bin/d3d11.dll','bridge/bin/nier_engine_opt.dll',
                 'bridge/shading/build/nier.so','bridge/src/streaming.patch','bridge/src/nier_buffer_pool.h','bridge/src/scene.patch','bridge/src/nier_device.h','bridge/src/nier_vertex.h',
                 'bridge/licenses/DXVK.txt','bridge/run.sh','bridge/src/temporal.patch',
                 'temporal/modes.hpp','temporal/bridge.hpp','temporal/api.hpp','temporal/graph.hpp','temporal/motion.hpp',

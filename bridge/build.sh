@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the modified open-source DXVK pair from pinned upstream archives.
+# Build the standalone optimizer host and the patched DXVK pair.
 set -euo pipefail
 if [[ -f "${HOME:-}/.local/state/nier-devbench/agent-policy" ]]; then
     guard="$(dirname -- "${BASH_SOURCE[0]}")/../tools/devbench_guard.py"
@@ -40,6 +40,15 @@ if [[ -n ${BUILD_DIR:-} ]]; then
     flock -n 9 || { echo "Build directory busy." >&2; exit 1; }
 fi
 cd "$work"
+# Keep the host independent of the DXVK C++ ABI and all development proxies.
+for unit in host trampoline; do
+    x86_64-w64-mingw32-g++ -std=c++20 -D_WIN32_WINNT=0x0a00 -O2 -Wall -Wextra -Wpedantic -Werror \
+        -fno-exceptions -fno-rtti -ffile-prefix-map="$base"=bridge \
+        -c "$base/opt/$unit.cpp" -o "$unit.o"
+done
+x86_64-w64-mingw32-g++ -shared -static -Wl,--exclude-all-symbols,--no-insert-timestamp \
+    -Wl,--dynamicbase,--high-entropy-va,--nxcompat host.o trampoline.o -lbcrypt -lpsapi \
+    -o nier_engine_opt.dll
 extract() {
     local repo=$1 commit=$2 expected=$3 dir=$4
     local file="archive.tgz"
@@ -84,7 +93,7 @@ patch --batch --fuzz=0 -p1 < "$base/src/v39.patch"
 glslangValidator -V --target-env vulkan1.2 --vn nvrWindCode -o src/dxvk/nvr_wind_spv.h "$base/src/wind.comp"
 as --64 -o "$work/screen.o" "$base/src/screen.s"
 ld -T "$base/src/screen.ld" -o "$out/screen.bin" "$work/screen.o"
-cp "$base/src/nier_window.h" src/dxgi/
+cp "$base"/src/nier_{window,opt_loader}.h src/dxgi/
 mkdir -p src/dxvk/temporal
 cp "$base"/../temporal/{graph,motion,api,input_views,interface,taau}.hpp \
     "$base"/../temporal/generated/{fsr_*,taau_shaders}.hpp src/dxvk/temporal/
@@ -127,5 +136,6 @@ meson setup "${opts[@]}" --cross-file build-win64.txt --buildtype release --stri
     -Doptimization=2 --wrap-mode=nodownload build
 ninja -C build -j "${JOBS:-6}" src/d3d11/d3d11.dll src/dxgi/dxgi.dll
 cp build/src/{d3d11/d3d11,dxgi/dxgi}.dll "$out/"
+cp "$work/nier_engine_opt.dll" "$out/"
 # GNU strip otherwise replaces the zero PE timestamp with the build date.
-SOURCE_DATE_EPOCH=0 x86_64-w64-mingw32-strip "$out"/{d3d11,dxgi}.dll
+SOURCE_DATE_EPOCH=0 x86_64-w64-mingw32-strip "$out"/{d3d11,dxgi,nier_engine_opt}.dll

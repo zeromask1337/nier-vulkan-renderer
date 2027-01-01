@@ -27,6 +27,10 @@ def stage(old,new,work):
     names=verified(old)
     bridge=verified(old/"bridge")
     additions={
+        "bridge/bin/nier_engine_opt.dll", "bridge/src/nier_opt_loader.h", "bridge/src/window.patch",
+        "bridge/opt/host.hpp", "bridge/opt/host.cpp", "bridge/opt/README.md",
+        "bridge/opt/trampoline.hpp", "bridge/opt/trampoline.cpp",
+        "tests/engine_opt.cpp", "tests/test_engine_opt.py",
         "bridge/bin/screen.bin", "bridge/src/screen.ld", "bridge/src/screen.s",
         "bridge/src/companion.patch", "bridge/src/menu.patch", "bridge/english.py", "bridge/menu.py",
         "temporal/input_views.hpp", "temporal/test_device.hpp", "tests/gpu.sh",
@@ -41,6 +45,9 @@ def stage(old,new,work):
         source=work/name
         if (source.is_symlink() or not source.is_file() or name.lower().endswith((".exe",".dat",".cpk",".rdc"))
                 or name.startswith("bridge/deps/")):raise ValueError(name)
+        if name.lower().endswith(".dll") and name not in {
+            "bridge/bin/dxgi.dll", "bridge/bin/d3d11.dll", "bridge/bin/nier_engine_opt.dll"
+        }:raise ValueError(name)
         dest=new/name
         dest.parent.mkdir(parents=True,exist_ok=True)
         if name=="tests/run.sh":
