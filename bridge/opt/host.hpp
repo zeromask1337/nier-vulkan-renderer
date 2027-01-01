@@ -31,8 +31,8 @@ inline constexpr std::array sites = {
     Site{"state_flush_call", 0x255f4d, flushCall},
 };
 
-// Only requests exist in Phase 0. No patch callbacks or enable path.
-inline constexpr std::array features = {"NVR_OPT_STATE_FLUSH"};
+inline constexpr std::array features = {"NVR_OPT_STATE_FLUSH", "NVR_OPT_DEPTH_COPY"};
+inline constexpr size_t depthFeature = 1;
 enum class Request { absent, off, on, invalid };
 
 struct Options {
@@ -73,6 +73,7 @@ using Digest = std::array<uint8_t, 32>;
 
 struct Report {
     Options options;
+    bool depthEnabled = false;
     char sha256[65]{};
     const char* status = "image_unavailable";
     std::array<const char*, sites.size()> checks{};
@@ -128,11 +129,11 @@ struct Report {
         };
         append(R"({"schema":1,"initialized":true,"pid":%u,"status":"%s","sha256":"%s",)",
                unsigned(pid), status, sha256);
-        append(R"("active_patches":0,"options_valid":%s,"features":{)", options.valid() ? "true" : "false");
+        append(R"("active_patches":%u,"options_valid":%s,"features":{)", unsigned(depthEnabled), options.valid() ? "true" : "false");
         for (size_t i = 0; i < features.size(); ++i) {
             auto flag = options.requests[i];
-            append(R"(%s"%s":{"requested":%s,"enabled":0})", i ? "," : "", features[i],
-                   flag == Request::invalid ? "null" : flag == Request::on ? "1" : "0");
+            append(R"(%s"%s":{"requested":%s,"enabled":%u})", i ? "," : "", features[i],
+                   flag == Request::invalid ? "null" : flag == Request::on ? "1" : "0", unsigned(i == depthFeature && depthEnabled));
         }
         append(R"(},"sites":{)");
         for (size_t i = 0; i < sites.size(); ++i) {

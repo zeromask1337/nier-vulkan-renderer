@@ -2,6 +2,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
+#include <d3d11.h>
+#include "depth.hpp"
 #include <psapi.h>
 #include <array>
 #include <cstdlib>
@@ -41,6 +43,102 @@ bool hashFile(HANDLE file, Digest& digest, Scratch& scratch) {
     return ok;
 }
 
+// The optional audit is a process-private diagnostic file. No companion
+// API, loader callbacks or work on the default path. Sample Release results
+// after returning both references, without a balancing probe of our own.
+HANDLE audit = INVALID_HANDLE_VALUE;
+LONG calls = 0;
+LONG failures = 0;
+
+void observeDepth(bool copied, ULONG src, ULONG dst) {
+    if (audit == INVALID_HANDLE_VALUE)
+        return;
+    if (!copied)
+        InterlockedIncrement(&failures);
+    const auto count = DWORD(InterlockedIncrement(&calls));
+    if (copied && count != 1 && count % 256)
+        return;
+    char line[256];
+    const int size = std::snprintf(line, sizeof(line),
+        "{\"pid\":%lu,\"ms\":%llu,\"copies\":%lu,\"failed\":%ld,\"src\":%lu,\"dst\":%lu}\n",
+        GetCurrentProcessId(), GetTickCount64(), count, InterlockedCompareExchange(&failures, 0, 0), src, dst);
+    DWORD written;
+    if (size > 0 && size_t(size) < sizeof(line))
+        WriteFile(audit, line, DWORD(size), &written, nullptr);
+}
+
+uint32_t WINAPI depthCopy(void* self, void* target) noexcept {
+    return copyDepth<ID3D11DeviceContext, ID3D11DepthStencilView, ID3D11Resource>(self, target, observeDepth);
+}
+
+struct Dispatch {
+    void** slot;
+    void* original;
+
+    bool writable() const {
+        DWORD old;
+        if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old))
+            return false;
+        if (old == PAGE_READONLY)
+            return true;
+        DWORD ignored;
+        VirtualProtect(slot, sizeof(*slot), old, &ignored);
+        return false;
+    }
+    bool restore() const {
+        DWORD ignored;
+        return VirtualProtect(slot, sizeof(*slot), PAGE_READONLY, &ignored);
+    }
+    bool exchange(bool undo) const {
+        auto* hook = reinterpret_cast<void*>(&depthCopy);
+        void* expected = undo ? hook : original;
+        return InterlockedCompareExchangePointer(slot, undo ? original : hook, expected) == expected;
+    }
+};
+
+template<typename Read>
+void enableDepth(Report& report, HMODULE image, HANDLE file, Read read, Scratch& scratch) {
+    if (report.options.requests[depthFeature] != Request::on || std::strcmp(report.status, "verified"))
+        return;
+
+    report.status = "site_mismatch";
+    const auto base = reinterpret_cast<uintptr_t>(image);
+    Dispatch dispatch{reinterpret_cast<void**>(base + depthSlot), reinterpret_cast<void*>(base + depthEntry)};
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(dispatch.slot, &region, sizeof(region)) || region.AllocationBase != image ||
+        region.State != MEM_COMMIT || region.Type != MEM_IMAGE || region.Protect != PAGE_READONLY)
+        return;
+
+    // Compare the entire relocation-free method with the same open, hashed
+    // file. The pinned .text starts at RVA 0x1000 and file offset 0x400.
+    std::array<uint8_t, depthEnd - depthEntry> expected;
+    constexpr DWORD offset = depthEntry - 0x1000 + 0x400;
+    DWORD length;
+    if (SetFilePointer(file, offset, nullptr, FILE_BEGIN) != offset ||
+        !ReadFile(file, expected.data(), DWORD(expected.size()), &length, nullptr) || length != expected.size())
+        return;
+
+    auto matches = [&]() noexcept {
+        std::array<uint8_t, depthEnd - depthEntry> actual;
+        for (auto site : sites)
+            if (!read(site.rva, actual.data(), site.expected.size()) ||
+                std::memcmp(actual.data(), site.expected.data(), site.expected.size()))
+                return false;
+        return read(depthEntry, actual.data(), actual.size()) && actual == expected;
+    };
+    HMODULE pin;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            reinterpret_cast<LPCWSTR>(&depthCopy), &pin))
+        return;
+
+    const DWORD n = GetEnvironmentVariableW(L"NVR_ENGINE_OPT_LOG", scratch.data(), DWORD(scratch.size()));
+    if (n && n < scratch.size())
+        audit = CreateFileW(scratch.data(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    report.status = installDepth(dispatch, matches);
+    report.depthEnabled = !std::strcmp(report.status, "verified");
+}
+
 void inspect(Report& report) {
     std::unique_ptr<Scratch, decltype(&std::free)> scratch(
         static_cast<Scratch*>(std::malloc(sizeof(Scratch))), &std::free);
@@ -65,7 +163,7 @@ void inspect(Report& report) {
         return;
     Digest digest;
     if (hashFile(file, digest, *scratch)) {
-        report.verify(digest, info.SizeOfImage, [image](uint32_t rva, uint8_t* out, size_t count) {
+        auto readCode = [image](uint32_t rva, uint8_t* out, size_t count) {
             const auto address = reinterpret_cast<uintptr_t>(image) + rva;
             MEMORY_BASIC_INFORMATION region{};
             if (!VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) ||
@@ -77,7 +175,9 @@ void inspect(Report& report) {
             SIZE_T read = 0;
             return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
                                      out, count, &read) && read == count;
-        });
+        };
+        report.verify(digest, info.SizeOfImage, readCode);
+        enableDepth(report, image, file, readCode, *scratch);
     } else {
         report.status = "hash_failed";
     }

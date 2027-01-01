@@ -1,4 +1,4 @@
-"""Exercise the no-op host, private launcher and release allowlist without a GPU."""
+"""Exercise the engine host, private launcher and release allowlist without a GPU."""
 import hashlib
 import json
 import os
@@ -23,15 +23,20 @@ def diagnostics(test):
         ("invalid_option", 0, "match", "match"),     # Unknown key
         ("invalid_option", None, "match", "match"),  # Invalid registered value
         ("verified", 1, "match", "match"),
+        ("verified", 1, "match", "match"),  # depth-copy activation
         ("hash_mismatch", 1, "unchecked", "unchecked"),
         ("site_mismatch", 1, "mismatch", "match"),
         ("site_mismatch", 1, "match", "mismatch"),
     ]
-    for row, (status, requested, entry, call) in zip(rows, expected, strict=True):
+    for i, (row, (status, requested, entry, call)) in enumerate(zip(rows, expected, strict=True)):
+        depth = int(i == 4)
         assert row["status"] == status
         assert row["schema"] == 1 and row["initialized"] and row["pid"] == 42
-        assert row["active_patches"] == 0 and row["options_valid"] is (status != "invalid_option")
-        assert row["features"] == {"NVR_OPT_STATE_FLUSH": {"requested": requested, "enabled": 0}}
+        assert row["active_patches"] == depth and row["options_valid"] is (status != "invalid_option")
+        assert row["features"] == {
+            "NVR_OPT_STATE_FLUSH": {"requested": requested, "enabled": 0},
+            "NVR_OPT_DEPTH_COPY": {"requested": depth, "enabled": depth},
+        }
         assert (row["sha256"] == STEAM) == (status != "hash_mismatch")
         assert row["sites"] == {
             "state_flush": {"rva": "0x2554f0", "status": entry},
@@ -41,7 +46,7 @@ def diagnostics(test):
         print("PASS read-only Steam PE SHA-256 and exact state flush sites 0x2554f0, 0x255f4d")
     else:
         print("SKIP Steam PE reference unavailable, synthetic sites only")
-    print("PASS optimizer status, zero active patches, negative guards and near-page lifecycle")
+    print("PASS optimizer status, depth ownership and rollback, negative guards and near-page lifecycle")
 
 
 def launch(root):

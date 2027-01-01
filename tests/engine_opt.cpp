@@ -1,4 +1,5 @@
 #include "../bridge/opt/host.hpp"
+#include "../bridge/opt/depth.hpp"
 #include "../bridge/opt/trampoline.hpp"
 
 #include <cassert>
@@ -103,6 +104,13 @@ void checkHost() {
     assert(std::string_view(report.status) == "verified" && report.options.requests[0] == Request::on);
     print();
 
+    report.options.read(L"NVR_OPT_DEPTH_COPY=1");
+    assert(report.options.valid() && report.options.requests[depthFeature] == Request::on);
+    report.depthEnabled = true;
+    print();
+    report.depthEnabled = false;
+    report.options.requests[depthFeature] = Request::absent;
+
     auto different = image.digest;
     different.back() ^= 1;
     report.verify(different, imageSize, forbidden);
@@ -122,6 +130,90 @@ void checkHost() {
         print();
         byte ^= 1;
     }
+}
+
+void checkDepth() {
+    struct Resource {
+        unsigned refs = 1;
+        unsigned Release() { assert(refs); return --refs; }
+    } a, b;
+    struct View {
+        Resource* resource;
+        void GetResource(Resource** out) {
+            assert(!*out);
+            *out = resource;
+            if (resource) ++resource->refs;
+        }
+    } src{&a}, dst{&b};
+    struct Context {
+        View& src;
+        View& dst;
+        unsigned copies = 0;
+        void CopySubresourceRegion(Resource* d, unsigned sub, unsigned x, unsigned y, unsigned z,
+                                   Resource* s, unsigned sourceSub, const void* box) {
+            assert(d == dst.resource && s == src.resource);
+            assert(s->refs == (s == d ? 3u : 2u) && d->refs == s->refs);
+            assert(!sub && !x && !y && !z && !sourceSub && !box);
+            ++copies;
+        }
+    } ctx{src, dst};
+    std::array<void*, 17> self{}, target{}, surface{};
+    target[9] = surface.data();
+    surface[1] = &dst;
+    unsigned observations = 0;
+    auto copy = [&]() {
+        return copyDepth<Context, View, Resource>(self.data(), target.data(),
+            [&](bool ok, unsigned s, unsigned d) {
+                ++observations;
+                assert(ok == (src.resource && dst.resource));
+                assert(s == (!src.resource ? 0u : src.resource == dst.resource ? 2u : 1u));
+                assert(d == (dst.resource ? 1u : 0u));
+            });
+    };
+    assert(!copy());
+    self[16] = &src;
+    assert(!copy());
+    self[1] = &ctx;
+    for (unsigned i = 0; i < 150000; ++i) assert(copy());
+    dst.resource = &a;
+    assert(copy());
+    dst.resource = nullptr;
+    assert(!copy());
+    dst.resource = &b;
+    src.resource = nullptr;
+    assert(!copy());
+    assert(observations == 150003 && ctx.copies == 150001);
+    // The persistent owners release exactly once during reset / destruction.
+    assert(a.Release() == 0 && b.Release() == 0);
+
+    struct Slot {
+        bool allow = true, conflict = false, published = false;
+        int failures = 0, protects = 0, restores = 0;
+        bool writable() { ++protects; return allow; }
+        bool restore() { return ++restores > failures; }
+        bool exchange(bool undo) {
+            if (conflict) return false;
+            assert(published == undo);
+            published = !undo;
+            return true;
+        }
+    } slot;
+    auto install = [&](int matches) {
+        return std::string_view(installDepth(slot, [&] { return matches-- > 0; }));
+    };
+    assert(install(0) == "site_mismatch" && !slot.protects);
+    assert(install(1) == "site_mismatch" && !slot.published && slot.restores == 1);
+    slot = {};
+    slot.allow = false;
+    assert(install(2) == "site_mismatch" && !slot.published && !slot.restores);
+    slot = {};
+    slot.conflict = true;
+    assert(install(2) == "site_mismatch" && !slot.published && slot.restores == 1);
+    slot = {};
+    slot.failures = 1;
+    assert(install(2) == "protection_failed" && !slot.published && slot.restores == 2);
+    slot = {};
+    assert(install(2) == "verified" && slot.published && slot.restores == 1);
 }
 
 void checkAllocator() {
@@ -177,5 +269,6 @@ void checkAllocator() {
 
 int main() {
     checkHost();
+    checkDepth();
     checkAllocator();
 }
