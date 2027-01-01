@@ -56,7 +56,7 @@ The launch wrapper uses Bash, coreutils, Python 3, libcrypto.so.3 and the existi
 
 ## Controls for diagnosis
 
-**Native engine checks.** A rebuilt DXVK bridge stages the [read-only optimizer host](bridge/opt/README.md) in the private launch directory. It reports the running executable hash and two state-flush instruction checks in the DXGI log. All engine patches are disabled, including when `NVR_OPT_STATE_FLUSH=1` is requested. Use `NIER_FSR_MENU=0` for the exact stock executable check. The modified Screen menu image is intentionally rejected by the host.
+**Native engine checks.** A rebuilt DXVK bridge stages the [optimizer host](bridge/opt/README.md) in the private launch directory. All options default to off. The experimental `NVR_OPT_DEPTH_COPY=1` balances two COM references in the game's depth-copy method. Use `NIER_FSR_MENU=0` for the exact stock executable check. The host rejects a modified Screen menu image. Check the DXGI log for activation and site checks.
 
 **Ordered sprite batching** is experimental and off by default. To try it, rebuild the DXVK bridge and the native layer, then prefix the Steam launcher command with `NIER_SPRITE_BATCH=pack`. The tested configuration uses native 2560×1440, 8× MSAA, FSR Off and `NIER_HDR=full`. The renderer combines up to 16 adjacent compatible sprites in their original blend order. It retains the original draws if a group cannot be rendered safely. Performance varies by scene. Remove the setting or use `off` to disable it.
 

@@ -1,4 +1,5 @@
 #include "../bridge/opt/host.hpp"
+#include "../bridge/opt/depth.hpp"
 #include "../bridge/opt/trampoline.hpp"
 
 #include <cassert>
@@ -48,6 +49,16 @@ struct Image {
         const size_t start = u32(section + 20), size = u32(section + 16);
         assert(u32(section + 12) == textRva && start == 0x400 && start + size <= raw.size());
         text.assign(raw.begin() + start, raw.begin() + start + size);
+        const size_t rdata = section + 40;
+        assert(rdata + 40 <= raw.size() && !std::memcmp(raw.data() + rdata, ".rdata", 7));
+        const auto rva = u32(rdata + 12);
+        assert(depthSlot >= rva && depthSlot + 8 <= rva + u32(rdata + 16));
+        const size_t offset = u32(rdata + 20) + depthSlot - rva;
+        assert(u32(offset) == 0x40000000 + depthEntry && u32(offset + 4) == 1);
+        assert(depthEnd - textRva <= text.size());
+        for (auto call : {0x25628bu, 0x25629du})
+            assert(!std::memcmp(text.data() + call - textRva, "\xff\x50\x38", 3));
+        assert(!std::memcmp(text.data() + 0x2562cd - textRva, "\x41\xff\x92\x70\x01\0\0", 7));
     }
 
     bool operator()(uint32_t rva, uint8_t* out, size_t count) const {
@@ -103,6 +114,15 @@ void checkHost() {
     assert(std::string_view(report.status) == "verified" && report.options.requests[0] == Request::on);
     print();
 
+    report.options.read(L"NVR_OPT_DEPTH_COPY=1");
+    assert(report.options.valid() && report.options.requests[depthFeature] == Request::on);
+    report.depthEnabled = true;
+    report.depthCheck = "match";
+    print();
+    report.depthEnabled = false;
+    report.depthCheck = "unchecked";
+    report.options.requests[depthFeature] = Request::absent;
+
     auto different = image.digest;
     different.back() ^= 1;
     report.verify(different, imageSize, forbidden);
@@ -122,6 +142,100 @@ void checkHost() {
         print();
         byte ^= 1;
     }
+}
+
+void checkDepth() {
+    struct Resource {
+        unsigned refs = 1;
+        unsigned Release() { assert(refs); return --refs; }
+    } a, b;
+    struct View {
+        Resource* resource;
+        void GetResource(Resource** out) {
+            assert(!*out);
+            *out = resource;
+            if (resource) ++resource->refs;
+        }
+    } src{&a}, dst{&b};
+    struct Context {
+        View& src;
+        View& dst;
+        unsigned copies = 0;
+        void CopySubresourceRegion(Resource* d, unsigned sub, unsigned x, unsigned y, unsigned z,
+                                   Resource* s, unsigned sourceSub, const void* box) {
+            assert(d == dst.resource && s == src.resource);
+            assert(s->refs == (s == d ? 3u : 2u) && d->refs == s->refs);
+            assert(!sub && !x && !y && !z && !sourceSub && !box);
+            ++copies;
+        }
+    } ctx{src, dst};
+    std::array<void*, 17> self{}, target{}, surface{};
+    target[9] = surface.data();
+    surface[1] = &dst;
+    unsigned observations = 0;
+    auto copy = [&]() {
+        return copyDepth<Context, View, Resource>(self.data(), target.data(),
+            [&](bool ok, unsigned s, unsigned d) {
+                ++observations;
+                assert(ok == (src.resource && dst.resource));
+                assert(s == (!src.resource ? 0u : src.resource == dst.resource ? 2u : 1u));
+                assert(d == (dst.resource ? 1u : 0u));
+            });
+    };
+    assert(!copy());
+    self[16] = &src;
+    assert(!copy());
+    self[1] = &ctx;
+    assert((!copyDepth<Context, View, Resource>(self.data(), nullptr,
+        [](bool, unsigned, unsigned) { assert(false); })));
+    static_assert(sampleDepth(1) && !sampleDepth(2) && !sampleDepth(255));
+    static_assert(sampleDepth(256) && !sampleDepth(257) && sampleDepth(512));
+    surface[1] = nullptr;
+    assert(!copy());
+    surface[1] = &dst;
+    target[9] = nullptr;
+    assert(!copy());
+    target[9] = surface.data();
+    for (unsigned i = 0; i < 150000; ++i) assert(copy());
+    dst.resource = &a;
+    assert(copy());
+    dst.resource = nullptr;
+    assert(!copy());
+    dst.resource = &b;
+    src.resource = nullptr;
+    assert(!copy());
+    assert(observations == 150003 && ctx.copies == 150001);
+    // The persistent owners release exactly once during reset / destruction.
+    assert(a.Release() == 0 && b.Release() == 0);
+
+    struct Slot {
+        bool allow = true, conflict = false, published = false;
+        int failures = 0, protects = 0, restores = 0;
+        bool writable() { ++protects; return allow; }
+        bool restore() { return ++restores > failures; }
+        bool exchange(bool undo) {
+            if (conflict) return false;
+            assert(published == undo);
+            published = !undo;
+            return true;
+        }
+    } slot;
+    auto install = [&](int matches) {
+        return std::string_view(installDepth(slot, [&] { return matches-- > 0; }));
+    };
+    assert(install(0) == "site_mismatch" && !slot.protects);
+    assert(install(1) == "site_mismatch" && !slot.published && slot.restores == 1);
+    slot = {};
+    slot.allow = false;
+    assert(install(2) == "protection_failed" && !slot.published && !slot.restores);
+    slot = {};
+    slot.conflict = true;
+    assert(install(2) == "slot_mismatch" && !slot.published && slot.restores == 1);
+    slot = {};
+    slot.failures = 1;
+    assert(install(2) == "protection_failed" && !slot.published && slot.restores == 2);
+    slot = {};
+    assert(install(2) == "verified" && slot.published && slot.restores == 1);
 }
 
 void checkAllocator() {
@@ -177,5 +291,6 @@ void checkAllocator() {
 
 int main() {
     checkHost();
+    checkDepth();
     checkAllocator();
 }
