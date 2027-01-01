@@ -191,6 +191,11 @@ for test in v33_effects v33_fog; do
     compile_test "$test"
     "$temp/$test" "${NVR_TEST_V33:-}" "$temp/v33"
 done
+if [[ -n ${NVR_TEST_SPIRV_REPLAY:-} ]]; then
+    echo "Testing Desert shading"
+    compile_test desert
+    "$temp/desert" "$NVR_TEST_SPIRV_REPLAY" "$NVR_TEST_SPIRV_REPLAY_SHA256" "$temp/v33"
+fi
 python3 -B tests/validate_spv.py "$temp"
 if [[ -n ${NVR_TEST_SAVE_SPV:-} ]]; then
     (cd "$temp"; find . -name '*.spv' -exec cp --parents -t "$NVR_TEST_SAVE_SPV" -- {} +)

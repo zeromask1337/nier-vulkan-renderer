@@ -1,0 +1,41 @@
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1240,3 +1240,28 @@
++  // The Desert readers and cutout need a complete pipeline on first use.
++  // The shading layer still checks the linked code and owns fallback.
++  static bool nierDesertPipeline(const DxvkGraphicsPipelineShaders& shaders,
++                                 const DxvkGraphicsPipelineStateInfo& state) {
++    static const bool full = env::getEnvVar("NIER_SHADING") == "full";
++    if (!full || state.ms.sampleCount() != VK_SAMPLE_COUNT_8_BIT || state.ms.enableAlphaToCoverage()
++     || shaders.gs || shaders.tcs || shaders.tes
++     || state.rt.getColorFormat(0u) != VK_FORMAT_B10G11R11_UFLOAT_PACK32
++     || state.rt.getDepthStencilFormat() != VK_FORMAT_D24_UNORM_S8_UINT)
++      return false;
++    for (uint32_t i = 1u; i < MaxNumRenderTargets; ++i)
++      if (state.rt.getColorFormat(i) != VK_FORMAT_UNDEFINED) return false;
++
++    const auto vs = shaders.vs->debugName();
++    if (vs == "vs.d18e52491dcb9356c228c4f3261933a6") {
++      // LightShader appends the excluded light mask and cube-only profile.
++      const auto fs = shaders.fs->debugName();
++      return fs == "fs.3acb5c35a4372c35ca03998c1db8d519.L2.M0"
++          || fs == "fs.3acb5c35a4372c35ca03998c1db8d519.L3.M0";
++    }
++    static const auto ext = env::getEnvVar("NIER_SHADING_EXT");
++    return (ext.empty() || ext == "2" || ext == "3") && vs == "vs.a3aaef42195159a3036d33c4ec066466"
++        && shaders.fs->debugName() == "fs.d8a74d9c470e5813046fee0160f330fc";
++  }
++
+   bool DxvkGraphicsPipeline::canCreateBasePipeline(
+     const DxvkGraphicsPipelineStateInfo& state) const {
+     // A linked vertex library cannot reinterpret this pair of registers
+@@ -1340,6 +1365,9 @@
+       // If dynamic multisample state is not supported and sample shading
+       // is enabled, the library is compiled with a sample count of 1.
+       if (m_shaders.fs->metadata().flags.test(DxvkShaderFlag::HasSampleRateShading)) {
++        if (nierVertexEnabled(m_device) && nierDesertPipeline(m_shaders, state))
++          return false;
++
+         bool canUseDynamicMultisampleState =
+           m_device->features().extExtendedDynamicState3.extendedDynamicState3RasterizationSamples &&
+           m_device->features().extExtendedDynamicState3.extendedDynamicState3SampleMask;
