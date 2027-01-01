@@ -6,6 +6,7 @@
 #include "depth.hpp"
 #include <psapi.h>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cwchar>
 #include <memory>
@@ -46,25 +47,25 @@ bool hashFile(HANDLE file, Digest& digest, Scratch& scratch) {
 // The optional audit is a process-private diagnostic file. No companion
 // API, loader callbacks or work on the default path. Sample Release results
 // after returning both references, without a balancing probe of our own.
-HANDLE audit = INVALID_HANDLE_VALUE;
+std::atomic<HANDLE> audit{INVALID_HANDLE_VALUE};
 LONG calls = 0;
 LONG failures = 0;
 
 void observeDepth(bool copied, ULONG src, ULONG dst) {
-    if (audit == INVALID_HANDLE_VALUE)
+    const auto log = audit.load(std::memory_order_acquire);
+    if (log == INVALID_HANDLE_VALUE)
         return;
-    if (!copied)
-        InterlockedIncrement(&failures);
-    const auto count = DWORD(InterlockedIncrement(&calls));
-    if (copied && count != 1 && count % 256)
+    const auto count = DWORD(copied ? InterlockedIncrement(&calls) : InterlockedCompareExchange(&calls, 0, 0));
+    const auto failed = copied ? InterlockedCompareExchange(&failures, 0, 0) : InterlockedIncrement(&failures);
+    if (copied ? (count != 1 && count % 256) : (failed != 1 && failed % 256))
         return;
     char line[256];
     const int size = std::snprintf(line, sizeof(line),
         "{\"pid\":%lu,\"ms\":%llu,\"copies\":%lu,\"failed\":%ld,\"src\":%lu,\"dst\":%lu}\n",
-        GetCurrentProcessId(), GetTickCount64(), count, InterlockedCompareExchange(&failures, 0, 0), src, dst);
+        GetCurrentProcessId(), GetTickCount64(), count, failed, src, dst);
     DWORD written;
     if (size > 0 && size_t(size) < sizeof(line))
-        WriteFile(audit, line, DWORD(size), &written, nullptr);
+        WriteFile(log, line, DWORD(size), &written, nullptr);
 }
 
 uint32_t WINAPI depthCopy(void* self, void* target) noexcept {
@@ -102,6 +103,7 @@ void enableDepth(Report& report, HMODULE image, HANDLE file, Read read, Scratch&
         return;
 
     report.status = "site_mismatch";
+    report.depthCheck = "unreadable";
     const auto base = reinterpret_cast<uintptr_t>(image);
     Dispatch dispatch{reinterpret_cast<void**>(base + depthSlot), reinterpret_cast<void*>(base + depthEntry)};
     MEMORY_BASIC_INFORMATION region{};
@@ -119,24 +121,42 @@ void enableDepth(Report& report, HMODULE image, HANDLE file, Read read, Scratch&
         return;
 
     auto matches = [&]() noexcept {
+        void* current = nullptr;
+        SIZE_T bytes = 0;
+        report.depthCheck = "slot_mismatch";
+        if (!ReadProcessMemory(GetCurrentProcess(), dispatch.slot, &current, sizeof(current), &bytes) ||
+            bytes != sizeof(current) || current != dispatch.original)
+            return false;
+        report.depthCheck = "mismatch";
         std::array<uint8_t, depthEnd - depthEntry> actual;
         for (auto site : sites)
-            if (!read(site.rva, actual.data(), site.expected.size()) ||
+            if (site.expected.size() > actual.size() || !read(site.rva, actual.data(), site.expected.size()) ||
                 std::memcmp(actual.data(), site.expected.data(), site.expected.size()))
                 return false;
-        return read(depthEntry, actual.data(), actual.size()) && actual == expected;
+        if (!read(depthEntry, actual.data(), actual.size()) || actual != expected)
+            return false;
+        report.depthCheck = "match";
+        return true;
     };
+    if (!matches())
+        return;
+    report.status = "pin_failed";
     HMODULE pin;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                             reinterpret_cast<LPCWSTR>(&depthCopy), &pin))
         return;
 
-    const DWORD n = GetEnvironmentVariableW(L"NVR_ENGINE_OPT_LOG", scratch.data(), DWORD(scratch.size()));
-    if (n && n < scratch.size())
-        audit = CreateFileW(scratch.data(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     report.status = installDepth(dispatch, matches);
     report.depthEnabled = !std::strcmp(report.status, "verified");
+    if (!report.depthEnabled)
+        return;
+
+    // Publish the optional handle only after the slot is protected again.
+    // The pinned DLL and the handle then share the process lifetime.
+    const DWORD n = GetEnvironmentVariableW(L"NVR_ENGINE_OPT_LOG", scratch.data(), DWORD(scratch.size()));
+    if (n && n < scratch.size() && std::wstring_view(scratch.data(), n).ends_with(L"/nier_engine_opt.jsonl"))
+        audit.store(CreateFileW(scratch.data(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_NEW,
+                                FILE_ATTRIBUTE_NORMAL, nullptr), std::memory_order_release);
 }
 
 void inspect(Report& report) {

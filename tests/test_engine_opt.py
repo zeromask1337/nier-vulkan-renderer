@@ -41,6 +41,7 @@ def diagnostics(test):
         assert row["sites"] == {
             "state_flush": {"rva": "0x2554f0", "status": entry},
             "state_flush_call": {"rva": "0x255f4d", "status": call},
+            "depth_copy": {"rva": "0x256250", "status": "match" if depth else "unchecked"},
         }
     if os.environ.get("NVR_TEST_EXE"):
         print("PASS read-only Steam PE SHA-256 and exact state flush sites 0x2554f0, 0x255f4d")

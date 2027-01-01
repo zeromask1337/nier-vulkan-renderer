@@ -74,6 +74,7 @@ using Digest = std::array<uint8_t, 32>;
 struct Report {
     Options options;
     bool depthEnabled = false;
+    const char* depthCheck = "unchecked";
     char sha256[65]{};
     const char* status = "image_unavailable";
     std::array<const char*, sites.size()> checks{};
@@ -140,7 +141,7 @@ struct Report {
             append(R"(%s"%s":{"rva":"0x%x","status":"%s"})", i ? "," : "", sites[i].name,
                    unsigned(sites[i].rva), checks[i] ? checks[i] : "unchecked");
         }
-        append("}}");
+        append(R"(,"depth_copy":{"rva":"0x256250","status":"%s"}}})", depthCheck);
         return capacity != 0;
     }
 };

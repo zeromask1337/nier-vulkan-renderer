@@ -26,10 +26,14 @@ template<typename Context, typename View, typename Resource, typename Observe>
 uint32_t copyDepth(void* self, void* target, Observe observe) noexcept {
     auto* source = member<View>(self, 0x80);
     auto* context = member<Context>(self, 8);
-    if (!source || !context)
+    if (!source || !context || !target)
         return 0;
     auto* surface = member<void>(target, 0x48);
+    if (!surface)
+        return 0;
     auto* destination = member<View>(surface, 8);
+    if (!destination)
+        return 0;
     Resource *dst = nullptr, *src = nullptr;
     destination->GetResource(&dst);
     source->GetResource(&src);
@@ -46,8 +50,10 @@ uint32_t copyDepth(void* self, void* target, Observe observe) noexcept {
 // overwritten. The caller pins the module before making it reachable.
 template<typename Memory, typename Check>
 const char* installDepth(Memory& memory, Check matches) noexcept {
-    if (!matches() || !memory.writable())
+    if (!matches())
         return "site_mismatch";
+    if (!memory.writable())
+        return "protection_failed";
     const bool installed = matches() && memory.exchange(false);
     if (!memory.restore()) {
         if (installed)
